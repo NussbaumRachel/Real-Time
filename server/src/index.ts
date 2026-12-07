@@ -1,0 +1,62 @@
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import cron from 'node-cron';
+import jwt from 'jsonwebtoken';
+import { Server } from 'socket.io';
+import { DB } from './db';
+import { createApp } from './app';
+import { seedIfEmpty } from './seed';
+import { autoCloseStale } from './services/clock';
+import { getSettings } from './services/settings';
+
+async function main() {
+  const dataDir = process.env.DATA_DIR ?? path.join(__dirname, '..', 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const db = await DB.open(path.join(dataDir, 'attendance.sqlite'));
+
+  // סוד JWT: מהסביבה, ואחרת נוצר פעם אחת ונשמר בדיסק (כדי שהפעלה מחדש לא תנתק את כולם)
+  const secretFile = path.join(dataDir, '.jwt-secret');
+  const jwtSecret = process.env.JWT_SECRET ?? (fs.existsSync(secretFile)
+    ? fs.readFileSync(secretFile, 'utf8')
+    : (() => { const s = crypto.randomBytes(48).toString('hex'); fs.writeFileSync(secretFile, s, { mode: 0o600 }); return s; })());
+
+  const created = seedIfEmpty(db, { demo: process.env.SEED_DEMO === '1' });
+  if (created) console.log(`נוצר משתמש מנהל ראשון.\n  אימייל: ${created.email}\n  סיסמה: ${created.password}\n  (הסיסמה מוצגת פעם אחת בלבד, שמור אותה)`);
+
+  const production = process.env.NODE_ENV === 'production';
+  const clientDir = path.join(__dirname, '..', '..', 'client', 'dist');
+  const server = http.createServer();
+  const io = new Server(server, { cors: production ? undefined : { origin: true, credentials: true } });
+  const app = createApp({ db, jwtSecret, io, production, clientDir: fs.existsSync(clientDir) ? clientDir : undefined });
+  server.on('request', app);
+
+  io.use((socket, next) => {
+    try {
+      const token = /(?:^|;\s*)token=([^;]+)/.exec(socket.handshake.headers.cookie ?? '')?.[1];
+      const p = jwt.verify(decodeURIComponent(token ?? ''), jwtSecret) as { sub: string };
+      const e = db.get('SELECT id,role,active FROM employees WHERE id=?', [p.sub]);
+      if (!e || !e.active) throw new Error('inactive');
+      socket.join(`user:${e.id}`);
+      if (e.role === 'MANAGER') socket.join('team');
+      next();
+    } catch { next(new Error('unauthorized')); }
+  });
+
+  // סגירת משמרות שנשכחו פתוחות: בדיקה כל 5 דקות
+  cron.schedule('*/5 * * * *', () => {
+    const closed = autoCloseStale(db, getSettings(db).maxOpenShiftHours);
+    for (const id of closed) {
+      io.to(`user:${id}`).emit('shift:autoclosed', { message: 'המשמרת שלך נסגרה אוטומטית. יש להגיש בקשת תיקון דיווח.' });
+      io.to('team').emit('presence:update', { employeeId: id, state: 'OFF', at: new Date().toISOString() });
+    }
+  });
+
+  const port = Number(process.env.PORT ?? 3000);
+  server.listen(port, () => console.log(`השרת פועל על http://localhost:${port}`));
+  const shutdown = () => { db.flush(); process.exit(0); };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+main().catch(e => { console.error(e); process.exit(1); });

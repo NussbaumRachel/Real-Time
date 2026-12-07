@@ -1,0 +1,585 @@
+import express, { NextFunction, Request, Response } from 'express';
+import cookieParser from 'cookie-parser';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import rateLimit from 'express-rate-limit';
+import ExcelJS from 'exceljs';
+import { z, ZodError } from 'zod';
+import type { Server as IOServer } from 'socket.io';
+import { DB, newId, Row } from './db';
+import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf } from './services/clock';
+import { computePay } from './services/payroll';
+import { getSettings, saveSettings, Settings } from './services/settings';
+import { dayInfo } from './services/calendar';
+import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
+
+export interface AppConfig {
+  db: DB;
+  jwtSecret: string;
+  io?: IOServer;
+  production?: boolean;
+  loginRateLimit?: number;
+  clientDir?: string;
+}
+type User = { id: string; role: 'EMPLOYEE' | 'MANAGER'; name: string };
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקין');
+const monthStr = z.string().regex(/^\d{4}-\d{2}$/, 'חודש לא תקין');
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינה');
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+export function publicEmployee(e: Row) {
+  return {
+    id: e.id, name: e.name, email: e.email, role: e.role, jobTitle: e.job_title, payType: e.pay_type,
+    rate: e.rate_agorot / 100, vacationDays: e.vacation_days, sickDays: e.sick_days, active: !!e.active,
+  };
+}
+
+export function createApp(cfg: AppConfig) {
+  const { db, io } = cfg;
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '100kb' }));
+  app.use(cookieParser());
+
+  const audit = (actor: string, entity: string, entityId: string, action: string, before?: unknown, after?: unknown) =>
+    db.run('INSERT INTO audit_log(id,actor_id,entity,entity_id,action,before,after,created_at) VALUES(?,?,?,?,?,?,?,?)', [
+      newId(), actor, entity, entityId, action,
+      before === undefined ? null : JSON.stringify(before),
+      after === undefined ? null : JSON.stringify(after),
+      new Date().toISOString(),
+    ]);
+
+  const emitPresence = (employeeId: string) => {
+    const emp = db.get('SELECT name FROM employees WHERE id=?', [employeeId]);
+    io?.to('team').emit('presence:update', { employeeId, name: emp?.name, state: stateOf(db, employeeId), at: new Date().toISOString() });
+  };
+
+  // ---------- אימות והרשאות ----------
+  const auth = (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const p = jwt.verify(req.cookies?.token ?? '', cfg.jwtSecret) as { sub: string };
+      const e = db.get('SELECT id,role,name,active FROM employees WHERE id=?', [p.sub]);
+      if (!e || !e.active) throw new Error('inactive');
+      res.locals.user = { id: e.id, role: e.role, name: e.name } as User;
+      next();
+    } catch {
+      next(new HttpError(401, 'יש להתחבר למערכת.'));
+    }
+  };
+  const manager = (_req: Request, res: Response, next: NextFunction) =>
+    res.locals.user.role === 'MANAGER' ? next() : next(new HttpError(403, 'אין לך הרשאה לפעולה זו.'));
+  const me = (res: Response) => res.locals.user as User;
+  /** עובד רגיל מוגבל לעצמו; מנהל יכול לבחור עובד */
+  const targetEmployee = (res: Response, requested?: string) => (me(res).role === 'MANAGER' && requested ? requested : me(res).id);
+  const isLocked = (day: string) => !!db.get('SELECT 1 x FROM payroll_periods WHERE month=? AND locked_at IS NOT NULL', [monthOf(day)]);
+
+  const api = express.Router();
+
+  api.post(
+    '/auth/login',
+    rateLimit({
+      windowMs: 60_000, limit: cfg.loginRateLimit ?? 10, standardHeaders: true, legacyHeaders: false,
+      message: { error: 'יותר מדי ניסיונות כניסה. נסה שוב בעוד דקה.' },
+    }),
+    (req, res) => {
+      const b = z.object({ email: z.string().email('כתובת אימייל לא תקינה'), password: z.string().min(1, 'חסרה סיסמה') }).parse(req.body);
+      const e = db.get('SELECT * FROM employees WHERE email=?', [b.email.toLowerCase()]);
+      if (!e || !e.active || !bcrypt.compareSync(b.password, e.password_hash)) throw new HttpError(401, 'אימייל או סיסמה שגויים.');
+      const token = jwt.sign({ sub: e.id }, cfg.jwtSecret, { expiresIn: '12h' });
+      res.cookie('token', token, { httpOnly: true, sameSite: 'lax', secure: !!cfg.production, maxAge: 12 * 3600_000 });
+      res.json(publicEmployee(e));
+    },
+  );
+  api.post('/auth/logout', (_req, res) => {
+    res.clearCookie('token');
+    res.json({ ok: true });
+  });
+
+  api.use(auth);
+
+  api.get('/me', (_req, res) => {
+    const e = db.get('SELECT * FROM employees WHERE id=?', [me(res).id])!;
+    res.json({ ...publicEmployee(e), clock: clockState(me(res).id) });
+  });
+
+  // ---------- חישובי עזר ----------
+  /** סך שניות נטו לכל יום מקומי בטווח */
+  function shiftsByDay(employeeId: string, from: string, to: string, now = new Date()) {
+    const rows = db.all('SELECT * FROM shifts WHERE employee_id=? AND start_at>=? AND start_at<? ORDER BY start_at', [
+      employeeId, addDays(from, -1) + 'T00:00:00Z', addDays(to, 2) + 'T00:00:00Z',
+    ]);
+    const m = new Map<string, number>();
+    for (const s of rows) {
+      const d = localDay(s.start_at);
+      if (d < from || d > to) continue;
+      m.set(d, (m.get(d) ?? 0) + shiftTotals(db, s, now).netSec);
+    }
+    return m;
+  }
+  const isWorkday = (d: string, hebrew: boolean) => dayOfWeek(d) <= 5 && !dayInfo(d, hebrew).blocked; // א׳–ו׳ ללא חגים
+  const workdaysBetween = (from: string, to: string, hebrew: boolean) => {
+    let n = 0;
+    for (let d = from; d <= to; d = addDays(d, 1)) if (isWorkday(d, hebrew)) n++;
+    return n;
+  };
+  function approvedLeaveDaySet(employeeId: string, from: string, to: string) {
+    const set = getSettings(db);
+    const out = new Set<string>();
+    const rows = db.all(
+      `SELECT * FROM requests WHERE employee_id=? AND status='APPROVED' AND type IN ('VACATION','SICK') AND to_date>=? AND from_date<=?`,
+      [employeeId, from, to],
+    );
+    for (const r of rows)
+      for (let d = r.from_date; d <= r.to_date; d = addDays(d, 1))
+        if (d >= from && d <= to && isWorkday(d, set.hebrewCalendar)) out.add(d);
+    return out;
+  }
+  function lateCount(employeeId: string, from: string, to: string) {
+    const set = getSettings(db);
+    const [h, m] = set.workdayStart.split(':').map(Number);
+    const limit = h * 60 + m + set.lateThresholdMin;
+    const first = new Map<string, string>();
+    const rows = db.all('SELECT start_at FROM shifts WHERE employee_id=? AND start_at>=? AND start_at<? ORDER BY start_at', [
+      employeeId, addDays(from, -1) + 'T00:00:00Z', addDays(to, 2) + 'T00:00:00Z',
+    ]);
+    for (const s of rows) {
+      const d = localDay(s.start_at);
+      if (d >= from && d <= to && !first.has(d)) first.set(d, s.start_at);
+    }
+    return [...first.values()].filter(iso => localMinutes(iso) > limit).length;
+  }
+
+  // ---------- שעון ----------
+  const clockState = (employeeId: string) => {
+    const now = new Date();
+    const sh = openShift(db, employeeId);
+    const today = localDay(now);
+    const todayShifts = db
+      .all('SELECT * FROM shifts WHERE employee_id=? AND start_at>=? ORDER BY start_at', [employeeId, addDays(today, -1) + 'T00:00:00Z'])
+      .filter(s => localDay(s.start_at) === today);
+    let net = 0, brk = 0;
+    for (const s of todayShifts) {
+      const t = shiftTotals(db, s, now);
+      net += t.netSec;
+      brk += t.breakSec;
+    }
+    const set = getSettings(db);
+    const wk = weekStart(today);
+    const weekSec = [...shiftsByDay(employeeId, wk, addDays(wk, 6), now).values()].reduce((a, b) => a + b, 0);
+    return {
+      state: stateOf(db, employeeId), shiftStartedAt: sh?.start_at ?? null, serverNow: now.toISOString(),
+      todayNetSec: net, todayBreakSec: brk, weekNetSec: weekSec, weeklyTargetSec: set.weeklyTargetHours * 3600,
+      todayShifts: todayShifts.map(s => ({
+        id: s.id, startAt: s.start_at, endAt: s.end_at, needsFix: !!s.needs_fix,
+        breaks: db.all('SELECT start_at startAt, end_at endAt FROM breaks WHERE shift_id=? ORDER BY start_at', [s.id]),
+      })),
+    };
+  };
+  api.get('/clock/state', (_req, res) => res.json(clockState(me(res).id)));
+  api.post('/clock/:action', (req, res) => {
+    const action = z.enum(['in', 'break', 'resume', 'out'], { message: 'פעולה לא מוכרת.' }).parse(req.params.action) as ClockAction;
+    const loc = z.object({ location: z.enum(['OFFICE', 'HOME']).optional() }).parse(req.body ?? {}).location;
+    if (action === 'in' && isLocked(localDay(new Date()))) throw new HttpError(409, 'התקופה נעולה לעריכה.');
+    applyAction(db, me(res).id, action, new Date(), loc);
+    emitPresence(me(res).id);
+    res.json(clockState(me(res).id));
+  });
+
+  // ---------- נוכחות ----------
+  const rangeQ = z.object({ employeeId: z.string().optional(), from: isoDate, to: isoDate });
+
+  api.get('/attendance', (req, res) => {
+    const q = rangeQ.parse(req.query);
+    const emp = targetEmployee(res, q.employeeId);
+    const rows = db
+      .all('SELECT * FROM shifts WHERE employee_id=? AND start_at>=? AND start_at<? ORDER BY start_at', [
+        emp, addDays(q.from, -1) + 'T00:00:00Z', addDays(q.to, 2) + 'T00:00:00Z',
+      ])
+      .filter(s => localDay(s.start_at) >= q.from && localDay(s.start_at) <= q.to);
+    res.json(
+      rows.map(s => {
+        const t = shiftTotals(db, s);
+        return {
+          id: s.id, day: localDay(s.start_at), startAt: s.start_at, endAt: s.end_at, netSec: t.netSec, breakSec: t.breakSec,
+          autoClosed: !!s.auto_closed, needsFix: !!s.needs_fix, location: s.location,
+          breaks: t.breaks.map(b => ({ startAt: b.start_at, endAt: b.end_at })),
+        };
+      }),
+    );
+  });
+
+  const bucket = (hours: number, absent: boolean) =>
+    absent ? 'absent' : hours >= 9 ? 'h9plus' : hours >= 7 ? 'h7_9' : hours >= 4 ? 'h4_7' : 'h0_4';
+
+  api.get('/attendance/calendar', (req, res) => {
+    const q = z.object({ employeeId: z.string().optional(), month: monthStr }).parse(req.query);
+    const emp = targetEmployee(res, q.employeeId);
+    const set = getSettings(db);
+    const { from, to } = monthRange(q.month);
+    const byDay = shiftsByDay(emp, from, to);
+    const leave = approvedLeaveDaySet(emp, from, to);
+    const today = localDay(new Date());
+    const days = [];
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      const info = dayInfo(d, set.hebrewCalendar);
+      const hours = (byDay.get(d) ?? 0) / 3600;
+      const absent = !info.blocked && dayOfWeek(d) <= 4 && d < today && hours === 0 && !leave.has(d);
+      days.push({ day: d, hours: round2(hours), bucket: bucket(hours, absent), leave: leave.has(d), ...info });
+    }
+    res.json({ month: q.month, days });
+  });
+
+  // ---------- דשבורדים ----------
+  api.get('/dashboard/me', (_req, res) => {
+    const id = me(res).id;
+    const today = localDay(new Date());
+    const wk = weekStart(today), prev = addDays(wk, -7);
+    const sumSec = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+    const thisWeek = shiftsByDay(id, wk, addDays(wk, 6));
+    const lastWeek = shiftsByDay(id, prev, addDays(prev, 6));
+    const { from, to } = monthRange(monthOf(today));
+    const month = shiftsByDay(id, from, to);
+    const workedDays = [...month.values()].filter(v => v > 0).length;
+    const byDay = [];
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(wk, i);
+      byDay.push({ day: d, hours: round2((thisWeek.get(d) ?? 0) / 3600) });
+    }
+    res.json({
+      weekHours: round2(sumSec(thisWeek) / 3600), lastWeekHours: round2(sumSec(lastWeek) / 3600), monthHours: round2(sumSec(month) / 3600),
+      avgDailyHours: workedDays ? round2(sumSec(month) / 3600 / workedDays) : 0, lateCount: lateCount(id, from, to),
+      weeklyTargetHours: getSettings(db).weeklyTargetHours, byDay,
+      openTasks: db
+        .all(`SELECT * FROM tasks WHERE assignee_id=? AND status<>'DONE' ORDER BY pinned DESC, priority DESC, due_date`, [id])
+        .map(taskOut),
+    });
+  });
+
+  api.get('/dashboard/team', manager, (req, res) => {
+    const q = z
+      .object({
+        status: z.enum(['ALL', 'WORKING', 'ON_BREAK', 'OFF']).default('ALL'),
+        sort: z.enum(['name', 'hours', 'late', 'role']).default('name'),
+      })
+      .parse(req.query);
+    const today = localDay(new Date());
+    const { from, to } = monthRange(monthOf(today));
+    let rows = db.all('SELECT * FROM employees WHERE active=1').map(e => ({
+      id: e.id, name: e.name as string, jobTitle: e.job_title as string | null, state: stateOf(db, e.id),
+      todayHours: round2((shiftsByDay(e.id, today, today).get(today) ?? 0) / 3600), lateCount: lateCount(e.id, from, to),
+    }));
+    const counts = { WORKING: 0, ON_BREAK: 0, OFF: 0 };
+    rows.forEach(r => counts[r.state]++);
+    if (q.status !== 'ALL') rows = rows.filter(r => r.state === q.status);
+    const cmp: Record<string, (a: (typeof rows)[0], b: (typeof rows)[0]) => number> = {
+      name: (a, b) => a.name.localeCompare(b.name, 'he'),
+      hours: (a, b) => b.todayHours - a.todayHours,
+      late: (a, b) => b.lateCount - a.lateCount,
+      role: (a, b) => (a.jobTitle ?? '').localeCompare(b.jobTitle ?? '', 'he'),
+    };
+    rows.sort(cmp[q.sort]);
+    const pending = db.get(`SELECT COUNT(*) n FROM requests WHERE status='PENDING'`)!.n;
+    res.json({ counts, pendingRequests: pending, employees: rows });
+  });
+
+  // ---------- משימות ----------
+  function taskOut(t: Row) {
+    const overdue = !!t.due_date && t.status !== 'DONE' && t.due_date < localDay(new Date());
+    return {
+      id: t.id, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
+      dueDate: t.due_date, assigneeId: t.assignee_id, createdById: t.created_by_id, createdAt: t.created_at, overdue,
+    };
+  }
+  const taskBody = z.object({
+    title: z.string().trim().min(1, 'חסרה כותרת').max(200),
+    description: z.string().max(2000).nullable().optional(),
+    status: z.enum(['TODO', 'DOING', 'DONE']).optional(),
+    priority: z.number().int().min(1).max(3).optional(),
+    dueDate: isoDate.nullable().optional(),
+    assigneeId: z.string().optional(),
+  });
+  api.get('/tasks', (req, res) => {
+    const q = z.object({ assigneeId: z.string().optional() }).parse(req.query);
+    const rows =
+      me(res).role === 'MANAGER'
+        ? db.all(`SELECT * FROM tasks ${q.assigneeId ? 'WHERE assignee_id=?' : ''} ORDER BY pinned DESC, priority DESC, created_at DESC`, q.assigneeId ? [q.assigneeId] : [])
+        : db.all('SELECT * FROM tasks WHERE assignee_id=? ORDER BY pinned DESC, priority DESC, created_at DESC', [me(res).id]);
+    res.json(rows.map(taskOut));
+  });
+  api.post('/tasks', (req, res) => {
+    const b = taskBody.parse(req.body);
+    const assignee = me(res).role === 'MANAGER' ? (b.assigneeId ?? me(res).id) : me(res).id;
+    if (!db.get('SELECT 1 x FROM employees WHERE id=?', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
+    const id = newId();
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)', [
+      id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, new Date().toISOString(),
+    ]);
+    res.status(201).json(taskOut(db.get('SELECT * FROM tasks WHERE id=?', [id])!));
+  });
+  api.patch('/tasks/:id', (req, res) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    if (!t || (me(res).role !== 'MANAGER' && t.assignee_id !== me(res).id)) throw new HttpError(404, 'המשימה לא נמצאה.');
+    const b = taskBody.partial().parse(req.body);
+    const assignee = me(res).role === 'MANAGER' ? (b.assigneeId ?? t.assignee_id) : t.assignee_id;
+    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=? WHERE id=?', [
+      b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
+      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, t.id,
+    ]);
+    res.json(taskOut(db.get('SELECT * FROM tasks WHERE id=?', [t.id])!));
+  });
+  api.post('/tasks/:id/pin', manager, (req, res) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
+    const pinned = z.object({ pinned: z.boolean().default(true) }).parse(req.body ?? {}).pinned;
+    db.run('UPDATE tasks SET pinned=? WHERE id=?', [pinned ? 1 : 0, t.id]);
+    const out = taskOut(db.get('SELECT * FROM tasks WHERE id=?', [t.id])!);
+    if (pinned) io?.to(`user:${t.assignee_id}`).emit('task:pinned', out);
+    res.json(out);
+  });
+
+  // ---------- בקשות ----------
+  const reqOut = (r: Row) => ({
+    id: r.id, employeeId: r.employee_id, type: r.type, fromDate: r.from_date, toDate: r.to_date,
+    payload: r.payload ? JSON.parse(r.payload) : null, note: r.note, status: r.status, decidedAt: r.decided_at, createdAt: r.created_at,
+  });
+  api.get('/requests', (req, res) => {
+    const q = z.object({ status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional() }).parse(req.query);
+    const where: string[] = [], args: any[] = [];
+    if (me(res).role !== 'MANAGER') { where.push('r.employee_id=?'); args.push(me(res).id); }
+    if (q.status) { where.push('r.status=?'); args.push(q.status); }
+    const rows = db.all(
+      `SELECT r.*, e.name employee_name FROM requests r JOIN employees e ON e.id=r.employee_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY r.created_at DESC`,
+      args,
+    );
+    res.json(rows.map(r => ({ ...reqOut(r), employeeName: r.employee_name })));
+  });
+  api.post('/requests', (req, res) => {
+    const b = z
+      .object({
+        type: z.enum(['VACATION', 'SICK', 'CORRECTION']), fromDate: isoDate, toDate: isoDate.optional(), note: z.string().max(1000).optional(),
+        correction: z.object({ start: hhmm, end: hhmm }).optional(),
+      })
+      .parse(req.body);
+    const to = b.toDate ?? b.fromDate;
+    if (to < b.fromDate) throw new HttpError(400, 'תאריך הסיום קודם לתאריך ההתחלה.');
+    if (b.type === 'CORRECTION') {
+      if (!b.correction || b.fromDate !== to) throw new HttpError(400, 'בתיקון דיווח יש לציין יום אחד ושעות כניסה ויציאה.');
+      if (b.correction.end <= b.correction.start) throw new HttpError(400, 'שעת היציאה חייבת להיות אחרי שעת הכניסה.');
+    }
+    const id = newId();
+    db.run('INSERT INTO requests(id,employee_id,type,from_date,to_date,payload,note,created_at) VALUES(?,?,?,?,?,?,?,?)', [
+      id, me(res).id, b.type, b.fromDate, to, b.correction ? JSON.stringify(b.correction) : null, b.note ?? null, new Date().toISOString(),
+    ]);
+    res.status(201).json(reqOut(db.get('SELECT * FROM requests WHERE id=?', [id])!));
+  });
+  api.post('/requests/:id/decide', manager, (req, res) => {
+    const { approve } = z.object({ approve: z.boolean() }).parse(req.body);
+    const r = db.get('SELECT * FROM requests WHERE id=?', [req.params.id]);
+    if (!r) throw new HttpError(404, 'הבקשה לא נמצאה.');
+    if (r.status !== 'PENDING') throw new HttpError(409, 'הבקשה כבר טופלה.');
+    db.tx(() => {
+      if (approve) applyApproval(r, me(res).id);
+      db.run('UPDATE requests SET status=?, decided_by_id=?, decided_at=? WHERE id=?', [
+        approve ? 'APPROVED' : 'REJECTED', me(res).id, new Date().toISOString(), r.id,
+      ]);
+      audit(me(res).id, 'request', r.id, approve ? 'approve' : 'reject', { status: 'PENDING' }, { status: approve ? 'APPROVED' : 'REJECTED' });
+    });
+    const out = reqOut(db.get('SELECT * FROM requests WHERE id=?', [r.id])!);
+    io?.to(`user:${r.employee_id}`).emit('request:decided', out);
+    res.json(out);
+  });
+  function applyApproval(r: Row, actor: string) {
+    if (r.type === 'CORRECTION') {
+      if (isLocked(r.from_date)) throw new HttpError(409, 'התקופה נעולה, אי אפשר לעדכן דיווחים בה.');
+      const c = JSON.parse(r.payload) as { start: string; end: string };
+      const startAt = localToUtc(r.from_date, c.start).toISOString();
+      const endAt = localToUtc(r.from_date, c.end).toISOString();
+      const existing = db
+        .all('SELECT * FROM shifts WHERE employee_id=? AND start_at>=? AND start_at<? ORDER BY start_at', [
+          r.employee_id, addDays(r.from_date, -1) + 'T00:00:00Z', addDays(r.from_date, 2) + 'T00:00:00Z',
+        ])
+        .find(s => localDay(s.start_at) === r.from_date);
+      if (existing) {
+        db.run('UPDATE shifts SET start_at=?, end_at=?, needs_fix=0 WHERE id=?', [startAt, endAt, existing.id]);
+        db.run('UPDATE breaks SET end_at=? WHERE shift_id=? AND end_at IS NULL', [endAt, existing.id]);
+        audit(actor, 'shift', existing.id, 'correct', { startAt: existing.start_at, endAt: existing.end_at }, { startAt, endAt });
+      } else {
+        const id = newId();
+        db.run('INSERT INTO shifts(id,employee_id,start_at,end_at) VALUES(?,?,?,?)', [id, r.employee_id, startAt, endAt]);
+        audit(actor, 'shift', id, 'create-by-correction', null, { startAt, endAt });
+      }
+    } else {
+      const days = workdaysBetween(r.from_date, r.to_date, getSettings(db).hebrewCalendar);
+      const col = r.type === 'VACATION' ? 'vacation_days' : 'sick_days';
+      const emp = db.get('SELECT * FROM employees WHERE id=?', [r.employee_id])!;
+      db.run(`UPDATE employees SET ${col}=? WHERE id=?`, [emp[col] - days, emp.id]);
+      audit(actor, 'employee', emp.id, `balance-${col}`, { [col]: emp[col] }, { [col]: emp[col] - days });
+    }
+  }
+
+  // ---------- שכר ----------
+  function payrollRows(month: string) {
+    const set = getSettings(db);
+    const { from, to } = monthRange(month);
+    const wd = workdaysBetween(from, to, set.hebrewCalendar);
+    return db.all('SELECT * FROM employees WHERE active=1 ORDER BY name').map(e => {
+      const byDay = shiftsByDay(e.id, from, to);
+      const pay = computePay(
+        {
+          payType: e.pay_type, rateAgorot: e.rate_agorot, days: [...byDay].map(([day, netSeconds]) => ({ day, netSeconds })),
+          workdaysInMonth: wd, approvedLeaveDays: approvedLeaveDaySet(e.id, from, to).size,
+        },
+        set,
+      );
+      return {
+        employeeId: e.id, name: e.name as string, payType: e.pay_type as string, rate: e.rate_agorot / 100, workedDays: pay.workedDays,
+        totalHours: round2(pay.totalHours), regularHours: round2(pay.regularHours), ot125Hours: round2(pay.ot125Hours),
+        ot150Hours: round2(pay.ot150Hours), base: pay.baseAgorot / 100, overtime: pay.overtimeAgorot / 100, gross: pay.grossAgorot / 100,
+      };
+    });
+  }
+  async function sendXlsx(res: Response, name: string, header: string[], rows: (string | number)[][]) {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('דוח', { views: [{ rightToLeft: true }] });
+    ws.addRow(header).font = { bold: true };
+    rows.forEach(r => ws.addRow(r));
+    ws.columns.forEach(c => { c.width = 16; });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}.xlsx"`);
+    res.send(Buffer.from(await wb.xlsx.writeBuffer()));
+  }
+  api.get('/payroll', manager, async (req, res) => {
+    const q = z.object({ month: monthStr, format: z.enum(['json', 'xlsx']).default('json') }).parse(req.query);
+    const rows = payrollRows(q.month);
+    const lock = db.get('SELECT * FROM payroll_periods WHERE month=?', [q.month]);
+    if (q.format === 'xlsx')
+      return sendXlsx(
+        res, `payroll-${q.month}`,
+        ['עובד', 'סוג שכר', 'ימי עבודה', 'שעות', 'שעות 125%', 'שעות 150%', 'בסיס', 'שעות נוספות', 'ברוטו'],
+        rows.map(r => [r.name, r.payType === 'HOURLY' ? 'שעתי' : 'חודשי', r.workedDays, r.totalHours, r.ot125Hours, r.ot150Hours, r.base, r.overtime, r.gross]),
+      );
+    res.json({ month: q.month, locked: !!lock?.locked_at, rows, totalGross: round2(rows.reduce((a, r) => a + r.gross, 0)) });
+  });
+  api.post('/payroll/:month/lock', manager, (req, res) => {
+    const month = monthStr.parse(req.params.month);
+    db.run(
+      'INSERT INTO payroll_periods(month,locked_at,locked_by_id) VALUES(?,?,?) ON CONFLICT(month) DO UPDATE SET locked_at=excluded.locked_at, locked_by_id=excluded.locked_by_id',
+      [month, new Date().toISOString(), me(res).id],
+    );
+    audit(me(res).id, 'payroll', month, 'lock');
+    res.json({ month, locked: true });
+  });
+  api.delete('/payroll/:month/lock', manager, (req, res) => {
+    const month = monthStr.parse(req.params.month);
+    db.run('UPDATE payroll_periods SET locked_at=NULL WHERE month=?', [month]);
+    audit(me(res).id, 'payroll', month, 'unlock');
+    res.json({ month, locked: false });
+  });
+
+  // ---------- ייצוא דוחות ----------
+  api.get('/reports/export', async (req, res) => {
+    const q = rangeQ.extend({ format: z.enum(['xlsx', 'pdf']).default('xlsx') }).parse(req.query);
+    if (q.format === 'pdf') throw new HttpError(501, 'ייצוא ל-PDF עדיין לא נתמך. אפשר להדפיס לקובץ PDF מהדפדפן, או לייצא לאקסל.');
+    const emp = targetEmployee(res, q.employeeId);
+    const byDay = shiftsByDay(emp, q.from, q.to);
+    const set = getSettings(db);
+    const rows: (string | number)[][] = [];
+    for (let d = q.from; d <= q.to; d = addDays(d, 1)) {
+      const info = dayInfo(d, set.hebrewCalendar);
+      rows.push([d, info.hebrewDate, info.holiday ?? (info.shabbat ? 'שבת' : ''), round2((byDay.get(d) ?? 0) / 3600)]);
+    }
+    await sendXlsx(res, `attendance-${q.from}_${q.to}`, ['תאריך', 'תאריך עברי', 'הערה', 'שעות'], rows);
+  });
+
+  // ---------- ניהול ----------
+  api.get('/employees', manager, (_req, res) => res.json(db.all('SELECT * FROM employees ORDER BY name').map(publicEmployee)));
+  const empBody = z.object({
+    name: z.string().trim().min(1, 'חסר שם'),
+    email: z.string().email('כתובת אימייל לא תקינה'),
+    password: z.string().min(8, 'הסיסמה חייבת להכיל לפחות 8 תווים'),
+    role: z.enum(['EMPLOYEE', 'MANAGER']),
+    jobTitle: z.string().nullable(),
+    payType: z.enum(['HOURLY', 'MONTHLY']),
+    rate: z.number().min(0),
+    vacationDays: z.number(),
+    sickDays: z.number(),
+    active: z.boolean(),
+  });
+  api.post('/employees', manager, (req, res) => {
+    const b = empBody.partial({ role: true, jobTitle: true, payType: true, rate: true, vacationDays: true, sickDays: true, active: true }).parse(req.body);
+    if (db.get('SELECT 1 x FROM employees WHERE email=?', [b.email.toLowerCase()])) throw new HttpError(409, 'כתובת האימייל כבר קיימת במערכת.');
+    const id = newId();
+    db.run(
+      'INSERT INTO employees(id,name,email,password_hash,role,job_title,pay_type,rate_agorot,vacation_days,sick_days,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      [
+        id, b.name, b.email.toLowerCase(), bcrypt.hashSync(b.password, 10), b.role ?? 'EMPLOYEE', b.jobTitle ?? null, b.payType ?? 'HOURLY',
+        Math.round((b.rate ?? 0) * 100), b.vacationDays ?? 0, b.sickDays ?? 0, b.active === false ? 0 : 1, new Date().toISOString(),
+      ],
+    );
+    audit(me(res).id, 'employee', id, 'create', null, { name: b.name, role: b.role ?? 'EMPLOYEE' });
+    res.status(201).json(publicEmployee(db.get('SELECT * FROM employees WHERE id=?', [id])!));
+  });
+  api.patch('/employees/:id', manager, (req, res) => {
+    const e = db.get('SELECT * FROM employees WHERE id=?', [req.params.id]);
+    if (!e) throw new HttpError(404, 'העובד לא נמצא.');
+    const b = empBody.partial().parse(req.body);
+    if (b.active === false && e.id === me(res).id) throw new HttpError(400, 'אי אפשר להשבית את עצמך.');
+    if (b.role === 'EMPLOYEE' && e.id === me(res).id) throw new HttpError(400, 'אי אפשר להוריד את ההרשאה של עצמך.');
+    db.run(
+      'UPDATE employees SET name=?,email=?,password_hash=?,role=?,job_title=?,pay_type=?,rate_agorot=?,vacation_days=?,sick_days=?,active=? WHERE id=?',
+      [
+        b.name ?? e.name, b.email?.toLowerCase() ?? e.email, b.password ? bcrypt.hashSync(b.password, 10) : e.password_hash, b.role ?? e.role,
+        b.jobTitle === undefined ? e.job_title : b.jobTitle, b.payType ?? e.pay_type, b.rate === undefined ? e.rate_agorot : Math.round(b.rate * 100),
+        b.vacationDays ?? e.vacation_days, b.sickDays ?? e.sick_days, b.active === undefined ? e.active : b.active ? 1 : 0, e.id,
+      ],
+    );
+    const { password: _pw, ...logged } = b;
+    audit(me(res).id, 'employee', e.id, 'update', publicEmployee(e), { ...logged, passwordChanged: !!b.password });
+    res.json(publicEmployee(db.get('SELECT * FROM employees WHERE id=?', [e.id])!));
+  });
+
+  const settingsSchema = z
+    .object({
+      workdayStart: hhmm, lateThresholdMin: z.number().int().min(0), weeklyTargetHours: z.number().min(0).max(168),
+      maxOpenShiftHours: z.number().min(1).max(48), regularDailyHours: z.number().min(1).max(24), overtime1Factor: z.number().min(1),
+      overtime1Hours: z.number().min(0), overtime2Factor: z.number().min(1), hebrewCalendar: z.boolean(), breaksCountAsWork: z.boolean(),
+    })
+    .partial();
+  api.get('/settings', manager, (_req, res) => res.json(getSettings(db)));
+  api.put('/settings', manager, (req, res) => {
+    const before = getSettings(db);
+    const after: Settings = { ...before, ...settingsSchema.parse(req.body) };
+    saveSettings(db, after);
+    audit(me(res).id, 'settings', '1', 'update', before, after);
+    res.json(after);
+  });
+  api.get('/audit', manager, (req, res) => {
+    const limit = z.coerce.number().int().min(1).max(500).default(100).parse(req.query.limit);
+    res.json(db.all('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?', [limit]));
+  });
+
+  app.use('/api', api);
+  app.use('/api', (_req, _res, next) => next(new HttpError(404, 'הנתיב לא נמצא.')));
+
+  if (cfg.clientDir) {
+    app.use(express.static(cfg.clientDir));
+    app.use((req, res, next) =>
+      req.method === 'GET' && !req.path.startsWith('/api') ? res.sendFile('index.html', { root: cfg.clientDir }) : next(),
+    );
+  }
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof ZodError) return void res.status(400).json({ error: err.issues[0]?.message ?? 'קלט לא תקין', issues: err.issues });
+    if (err instanceof HttpError || err instanceof ClockError) return void res.status(err.status).json({ error: err.message });
+    console.error('שגיאה לא צפויה:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'אירעה שגיאה בשרת.' });
+  });
+
+  return app;
+}

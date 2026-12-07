@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>שעון נוכחות</title>
+<style>
+:root{--bg:#0b1020;--p:#141a30;--p2:#1b2340;--b:#2a3558;--t:#eef1ff;--m:#8d98c4;--a:#6c8cff;--a2:#9b6cff;--g:#2ee6a6;--o:#ffb347;--r:#ff6b81}
+*{box-sizing:border-box;margin:0}
+body{font-family:Heebo,"Segoe UI",Arial,sans-serif;background:radial-gradient(1200px 600px at 80% -10%,#25316b55,transparent),var(--bg);color:var(--t);min-height:100vh;display:flex}
+aside{width:230px;background:var(--p);border-left:1px solid var(--b);padding:22px 14px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;height:100vh}
+.logo{font-size:20px;font-weight:800;padding:0 10px 18px;background:linear-gradient(90deg,var(--a),var(--a2));-webkit-background-clip:text;color:transparent}
+nav button{all:unset;cursor:pointer;display:flex;gap:10px;align-items:center;padding:11px 12px;border-radius:12px;color:var(--m);width:calc(100% - 24px);font-size:15px}
+nav button:hover{background:var(--p2);color:var(--t)}
+nav button.on{background:linear-gradient(90deg,#6c8cff33,#9b6cff22);color:var(--t);box-shadow:inset -3px 0 var(--a)}
+.who{margin-top:auto;background:var(--p2);border-radius:14px;padding:12px;font-size:13px;color:var(--m)}
+.who select{width:100%;margin-top:6px}
+main{flex:1;padding:26px 30px;max-width:1250px}
+h1{font-size:26px;margin-bottom:4px}.sub{color:var(--m);margin-bottom:22px}
+.grid{display:grid;gap:16px}.g2{grid-template-columns:1.2fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
+@media(max-width:1000px){.g2,.g3,.g4{grid-template-columns:1fr 1fr}aside{width:70px}aside span.l,.logo,.who{display:none}}
+.card{background:linear-gradient(160deg,var(--p),#10162b);border:1px solid var(--b);border-radius:20px;padding:20px}
+.card h3{font-size:15px;color:var(--m);font-weight:600;margin-bottom:12px;display:flex;justify-content:space-between}
+.kpi b{font-size:30px;display:block}.kpi small{color:var(--m)}.up{color:var(--g)}.dn{color:var(--r)}
+.clock{text-align:center;padding:30px 20px}
+.time{font-size:78px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:2px;direction:ltr}
+.st{display:inline-flex;gap:8px;align-items:center;padding:6px 14px;border-radius:99px;background:var(--p2);margin-bottom:14px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--m)}
+.work .dot{background:var(--g);box-shadow:0 0 0 6px #2ee6a622;animation:p 1.6s infinite}.brk .dot{background:var(--o)}
+@keyframes p{50%{box-shadow:0 0 0 12px #2ee6a600}}
+.btns{display:flex;gap:12px;justify-content:center;margin-top:18px;flex-wrap:wrap}
+.btn{border:0;cursor:pointer;color:#fff;font:inherit;font-weight:700;padding:15px 30px;border-radius:16px;font-size:17px;background:linear-gradient(135deg,var(--a),var(--a2));box-shadow:0 8px 24px #6c8cff44;transition:.15s}
+.btn:hover{transform:translateY(-2px)}.btn.go{background:linear-gradient(135deg,#17c78d,#2ee6a6);color:#06281c;box-shadow:0 8px 24px #2ee6a644}
+.btn.br{background:linear-gradient(135deg,#ff9a3c,#ffb347);color:#3a2000}.btn.stop{background:linear-gradient(135deg,#ff4d6d,#ff6b81)}
+.btn.sm{padding:7px 14px;font-size:13px;border-radius:10px}.btn.gh{background:var(--p2);box-shadow:none;color:var(--t)}
+table{width:100%;border-collapse:collapse;font-size:14px}th{color:var(--m);font-weight:600;text-align:right;padding:8px}td{padding:10px 8px;border-top:1px solid var(--b)}
+.pill{padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600}
+.pg{background:#2ee6a622;color:var(--g)}.po{background:#ffb34722;color:var(--o)}.pr{background:#ff6b8122;color:var(--r)}.pm{background:#8d98c422;color:var(--m)}.pb{background:#6c8cff22;color:var(--a)}
+.av{width:34px;height:34px;border-radius:50%;display:inline-grid;place-items:center;font-weight:700;font-size:13px;vertical-align:middle;margin-left:8px;color:#fff}
+input,select{background:var(--p2);border:1px solid var(--b);color:var(--t);border-radius:10px;padding:9px 12px;font:inherit}
+.bar{height:10px;background:var(--p2);border-radius:9px;overflow:hidden}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--a),var(--a2));border-radius:9px}
+.kan{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.col{background:#0e1428;border-radius:16px;padding:12px;min-height:260px}
+.col h4{font-size:14px;margin-bottom:10px;color:var(--m)}
+.task{background:var(--p2);border:1px solid var(--b);border-radius:14px;padding:12px;margin-bottom:10px;font-size:14px}
+.task.hot{border-color:var(--r);box-shadow:0 0 18px #ff6b8133}.task .row{display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:6px;font-size:12px;color:var(--m)}
+.row2{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.tl{display:flex;height:34px;border-radius:10px;overflow:hidden;background:var(--p2);direction:ltr}.tl i{display:block}
+.view{display:none}.view.on{display:block;animation:f .3s}@keyframes f{from{opacity:0;transform:translateY(8px)}}
+.toast{position:fixed;bottom:24px;left:24px;background:var(--p2);border:1px solid var(--a);padding:12px 18px;border-radius:14px;display:none}
+</style>
+</head>
+<body>
+<aside>
+ <div class="logo">⏱ שעון נוכחות</div>
+ <nav id="nav"></nav>
+ <div class="who">מחובר/ת כ:<select id="me"></select></div>
+</aside>
+<main>
+<section class="view" id="v-clock"></section>
+<section class="view" id="v-me"></section>
+<section class="view" id="v-tasks"></section>
+<section class="view" id="v-team"></section>
+<section class="view" id="v-pay"></section>
+<section class="view" id="v-rep"></section>
+<section class="view" id="v-adm"></section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const $=s=>document.querySelector(s),fmt=s=>{s=Math.max(0,Math.floor(s));return[s/3600|0,s%3600/60|0,s%60].map(x=>String(x).padStart(2,'0')).join(':')},hrs=s=>(s/3600).toFixed(1);
+const cols=['#6c8cff','#9b6cff','#17c78d','#ff9a3c','#ff6b81','#35c0e8','#d46cff','#7bd35a'];
+const S={me:0,tab:'clock',fl:'all',so:'n',rf:null,emps:[
+ ['משה כהן','מנהל',0,1],['שרה לוי','מזכירה',45,1],['יוסף גולדשטיין','סוכן',55,0],['רבקה פרידמן','סוכנת',55,0],
+ ['דוד רוזנברג','סוכן',50,0],['אסתר שפירא','הנה"ח',60,0],['אהרן וייס','שיווק',48,0],['לאה קליין','סוכנת',52,0]
+].map((e,i)=>({n:e[0],role:e[1],rate:e[2],mgr:!!e[3],st:i%3==0?'work':i==3?'brk':i==7?'out':'work',days:[...Array(14)].map(()=>6+Math.random()*3.4),late:i*2%5,start:Date.now()-(1+Math.random()*5)*3600e3,acc:0})),
+ tasks:[['להתקשר ללקוח משפחת ברגר','todo',2,0],['הכנת חוזה שכירות רח׳ הרצל','doing',1,1],['עדכון תמונות בנכס ברמות','doing',3,0],['שליחת הצעת מחיר','done',4,0],['סידור ארכיב לקוחות','todo',5,0],['פגישה בנכס ביום שלישי','todo',2,1]].map((t,i)=>({t:t[0],s:t[1],who:t[2],hot:!!t[3],id:i})),
+ leaves:[{w:3,type:'חופשה',d:'כ״ה–כ״ז בכסלו',s:'wait'},{w:5,type:'מחלה',d:'היום',s:'wait'},{w:2,type:'תיקון דיווח',d:'אתמול – שכחתי לצאת',s:'wait'}],
+ ot:125,otFrom:8,work:{on:false,t0:0,brk:0,bs:0,onBrk:false}};
+const me=()=>S.emps[S.me],isM=()=>me().mgr;
+const tabs=[['clock','🕒','שעון'],['me','📊','הדשבורד שלי'],['tasks','✅','משימות'],['rep','📄','דוחות'],['team','👥','דשבורד צוות','m'],['pay','💰','שכר','m'],['adm','⚙️','ניהול','m']];
+function nav(){$('#nav').innerHTML=tabs.filter(t=>!t[3]||isM()).map(t=>`<button class="${S.tab==t[0]?'on':''}" onclick="go('${t[0]}')">${t[1]} <span class="l">${t[2]}</span></button>`).join('')}
+function go(t){S.tab=t;document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id=='v-'+t));nav();render()}
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',2200)}
+const av=(i)=>`<span class="av" style="background:${cols[i%8]}">${S.emps[i].n[0]}</span>`;
+const stp=s=>({work:'<span class="pill pg">בעבודה</span>',brk:'<span class="pill po">בהפסקה</span>',out:'<span class="pill pm">לא במשמרת</span>'}[s]);
+function chart(d,h=150){const mx=Math.max(...d,9),w=100/d.length;return`<svg viewBox="0 0 100 ${h/2}" preserveAspectRatio="none" style="width:100%;height:${h}px"><defs><linearGradient id="gr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9b6cff"/><stop offset="1" stop-color="#6c8cff"/></linearGradient></defs>${d.map((v,i)=>`<rect x="${i*w+w*.18}" y="${h/2-v/mx*(h/2-2)}" width="${w*.64}" height="${v/mx*(h/2-2)}" rx="1.2" fill="url(#gr)"/>`).join('')}</svg>`}
+function elapsed(){const w=S.work;if(!w.on)return[0,0];const now=Date.now(),b=w.brk+(w.onBrk?now-w.bs:0);return[(now-w.t0-b)/1e3,b/1e3]}
+function clockV(){const w=S.work,[e,b]=elapsed(),cls=!w.on?'':w.onBrk?'brk':'work';
+ $('#v-clock').innerHTML=`<h1>שלום ${me().n.split(' ')[0]} 👋</h1><div class="sub">יום ראשון, כ״ו בכסלו – בהצלחה ביום עבודה פורה</div>
+ <div class="grid g2"><div class="card clock ${cls}"><div class="st"><span class="dot"></span>${!w.on?'לא במשמרת':w.onBrk?'בהפסקה':'בעבודה'}</div>
+ <div class="time" id="tm">${fmt(e)}</div><div class="sub" style="margin:8px 0 0">הפסקות היום: <b id="bt">${fmt(b)}</b></div>
+ <div class="btns">${!w.on?'<button class="btn go" onclick="act(\'in\')">▶ התחלת עבודה</button>':w.onBrk?'<button class="btn go" onclick="act(\'back\')">↩ חזרה לעבודה</button>':'<button class="btn br" onclick="act(\'brk\')">☕ הפסקה</button><button class="btn stop" onclick="act(\'out\')">■ סיום יום</button>'}</div></div>
+ <div class="grid"><div class="card kpi"><h3>היעד השבועי</h3><b>31.5 / 42 שעות</b><div class="bar" style="margin:10px 0"><i style="width:75%"></i></div><small>נותרו 10.5 שעות עד סוף השבוע</small></div>
+ <div class="card"><h3>הפעילות היום</h3><div class="tl"><i style="width:30%;background:var(--g)"></i><i style="width:6%;background:var(--o)"></i><i style="width:40%;background:var(--g)"></i><i style="width:24%;background:var(--p2)"></i></div><div class="row2" style="margin:12px 0 0;font-size:13px;color:var(--m)"><span>🟢 עבודה</span><span>🟠 הפסקה</span></div></div></div></div>
+ <div class="card" style="margin-top:16px"><h3>משימות דחופות שלי</h3>${S.tasks.filter(t=>t.who==S.me&&t.s!='done').map(t=>`<div class="task ${t.hot?'hot':''}">${t.hot?'🔥 ':''}${t.t}</div>`).join('')||'<span class="sub">אין משימות פתוחות 🎉</span>'}</div>`}
+function act(a){const w=S.work,n=Date.now();if(a=='in'){Object.assign(w,{on:true,t0:n,brk:0,onBrk:false});toast('המשמרת התחילה – בהצלחה!')}
+ if(a=='brk'){w.onBrk=true;w.bs=n;toast('הפסקה התחילה')}if(a=='back'){w.brk+=n-w.bs;w.onBrk=false;toast('חזרת לעבודה')}
+ if(a=='out'){const[e]=elapsed();w.on=false;toast('סיום יום: '+hrs(e)+' שעות נרשמו')}clockV()}
+setInterval(()=>{if(S.tab=='clock'&&S.work.on){const[e,b]=elapsed();$('#tm').textContent=fmt(e);$('#bt').textContent=fmt(b)}},1000);
+function meV(i=S.me){const e=S.emps[i],d=e.days,tot=d.reduce((a,b)=>a+b,0),wk=d.slice(-7).reduce((a,b)=>a+b,0);
+ return`<h1>הדשבורד של ${e.n}</h1><div class="sub">14 הימים האחרונים</div>
+ <div class="grid g4"><div class="card kpi"><h3>השבוע</h3><b>${wk.toFixed(1)}</b><small class="up">▲ 4% משבוע שעבר</small></div><div class="card kpi"><h3>סה״כ תקופה</h3><b>${tot.toFixed(0)}</b><small>שעות</small></div>
+ <div class="card kpi"><h3>ממוצע יומי</h3><b>${(tot/14).toFixed(1)}</b><small>שעות</small></div><div class="card kpi"><h3>איחורים</h3><b>${e.late}</b><small class="${e.late>2?'dn':'up'}">${e.late>2?'דורש תשומת לב':'מצוין'}</small></div></div>
+ <div class="card" style="margin-top:16px"><h3>שעות לפי יום</h3>${chart(d,170)}</div>`}
+function tasksV(){const m=isM(),who=m?`<select id="tw">${S.emps.map((e,i)=>`<option value="${i}">${e.n}</option>`).join('')}</select>`:'';
+ const L={todo:'📝 לביצוע',doing:'⚙️ בתהליך',done:'✅ הושלם'},nx={todo:'doing',doing:'done',done:'todo'};
+ $('#v-tasks').innerHTML=`<h1>משימות</h1><div class="sub">${m?'כל משימות הצוות – אפשר להקפיץ משימה דחופה 🔥':'המשימות שלי'}</div>
+ <div class="row2"><input id="nt" placeholder="משימה חדשה…" style="flex:1;min-width:200px">${who}<button class="btn sm" onclick="addT()">+ הוספה</button></div>
+ <div class="kan">${Object.keys(L).map(k=>`<div class="col"><h4>${L[k]}</h4>${S.tasks.filter(t=>t.s==k&&(m||t.who==S.me)).sort((a,b)=>b.hot-a.hot).map(t=>`<div class="task ${t.hot?'hot':''}">${t.hot?'🔥 ':''}${t.t}<div class="row"><span>${S.emps[t.who].n}</span><span>${m?`<button class="btn sm gh" onclick="hot(${t.id})">${t.hot?'הורד':'🔥 הקפץ'}</button> `:''}<button class="btn sm gh" onclick="mv(${t.id},'${nx[k]}')">→ ${L[nx[k]].slice(2)}</button></span></div></div>`).join('')}</div>`).join('')}</div>`}
+const addT=()=>{const v=$('#nt').value.trim();if(!v)return;S.tasks.push({t:v,s:'todo',who:isM()?+$('#tw').value:S.me,hot:false,id:S.tasks.length});tasksV();toast('המשימה נוספה')};
+const hot=i=>{S.tasks[i].hot=!S.tasks[i].hot;tasksV();toast(S.tasks[i].hot?'המשימה הוקפצה לראש הרשימה':'ההקפצה הוסרה')};
+const mv=(i,s)=>{S.tasks[i].s=s;tasksV()};
+function teamV(){const on=S.emps.filter(e=>e.st=='work').length,br=S.emps.filter(e=>e.st=='brk').length,out=S.emps.length-on-br,lv=S.leaves.filter(l=>l.s=='wait');
+ $('#v-team').innerHTML=`<h1>דשבורד הצוות</h1><div class="sub">מצב נוכחות בזמן אמת</div>
+ <div class="grid g4"><div class="card kpi"><h3>בעבודה</h3><b class="up">${on}</b></div><div class="card kpi"><h3>בהפסקה</h3><b style="color:var(--o)">${br}</b></div><div class="card kpi"><h3>לא במשמרת</h3><b>${out}</b></div><div class="card kpi"><h3>בקשות ממתינות</h3><b style="color:var(--r)">${lv.length}</b></div></div>
+ <div class="grid g2" style="margin-top:16px"><div class="card"><h3>מי נמצא עכשיו</h3><div class="row2">${[['all','הכל'],['work','בעבודה'],['brk','בהפסקה'],['out','לא במשמרת']].map(f=>`<button class="btn sm ${S.fl==f[0]?'':'gh'}" onclick="S.fl='${f[0]}';teamV()">${f[1]}</button>`).join('')}<select onchange="S.so=this.value;teamV()" style="margin-right:auto">${[['n','מיון: שם'],['h','שעות היום'],['l','איחורים'],['r','תפקיד']].map(o=>`<option value="${o[0]}" ${S.so==o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></div><table><tr><th>עובד</th><th>מצב</th><th>שעות היום</th><th>איחורים</th></tr>${S.emps.map((e,i)=>[e,i]).filter(([e])=>S.fl=='all'||e.st==S.fl).sort(([a],[b])=>S.so=='h'?b.start*-1+a.start*1:S.so=='l'?b.late-a.late:S.so=='r'?a.role.localeCompare(b.role,'he'):a.n.localeCompare(b.n,'he')).map(([e,i])=>`<tr><td>${av(i)}${e.n}</td><td>${stp(e.st)}</td><td>${e.st=='out'?'—':((Date.now()-e.start)/36e5).toFixed(1)}</td><td>${e.late}</td></tr>`).join('')}</table></div>
+ <div class="grid"><div class="card"><h3>שעות צוות – 14 ימים</h3>${chart(S.emps[0].days.map((_,j)=>S.emps.reduce((a,e)=>a+e.days[j],0)/S.emps.length),130)}</div>
+ <div class="card"><h3>בקשות לאישור</h3>${lv.map((l,i)=>`<div class="task">${S.emps[l.w].n} · <span class="pill pb">${l.type}</span><div style="color:var(--m);margin-top:4px">${l.d}</div><div class="row"><span></span><span><button class="btn sm go" onclick="lvOk(${S.leaves.indexOf(l)},1)">אשר</button> <button class="btn sm stop" onclick="lvOk(${S.leaves.indexOf(l)},0)">דחה</button></span></div></div>`).join('')||'<span class="sub">אין בקשות</span>'}</div></div></div>`}
+const lvOk=(i,ok)=>{S.leaves[i].s=ok?'ok':'no';teamV();toast(ok?'הבקשה אושרה':'הבקשה נדחתה')};
+function payV(){const rows=S.emps.map((e,i)=>{const tot=e.days.slice(-14).reduce((a,b)=>a+b,0),reg=Math.min(tot,S.otFrom*14/ 1.0),ot=Math.max(0,tot-S.otFrom*10);const base=Math.min(tot,S.otFrom*10)*e.rate,o=ot*e.rate*S.ot/100;return{e,i,tot,ot,pay:base+o}});
+ const sum=rows.reduce((a,r)=>a+r.pay,0);
+ $('#v-pay').innerHTML=`<h1>שכר</h1><div class="sub">חישוב אוטומטי לפי שעות נוכחות ותעריף – 10 ימי עבודה אחרונים</div>
+ <div class="grid g3"><div class="card kpi"><h3>סה״כ שכר לתקופה</h3><b>₪${sum.toLocaleString('he',{maximumFractionDigits:0})}</b></div><div class="card kpi"><h3>שעות נוספות</h3><b>${rows.reduce((a,r)=>a+r.ot,0).toFixed(0)}</b><small>בתעריף ${S.ot}%</small></div><div class="card kpi"><h3>ממוצע לעובד</h3><b>₪${(sum/rows.length).toLocaleString('he',{maximumFractionDigits:0})}</b></div></div>
+ <div class="card" style="margin-top:16px"><div class="row2"><span>תוספת שעות נוספות %</span><input type="number" value="${S.ot}" style="width:90px" onchange="S.ot=+this.value;payV()"><span>מעל</span><input type="number" value="${S.otFrom}" style="width:70px" onchange="S.otFrom=+this.value;payV()"><span>שעות ליום</span><button class="btn sm gh" style="margin-right:auto">⬇ ייצוא לאקסל</button></div>
+ <table><tr><th>עובד</th><th>תעריף לשעה (₪)</th><th>שעות</th><th>נוספות</th><th>שכר ברוטו</th></tr>${rows.map(r=>`<tr><td>${av(r.i)}${r.e.n}</td><td><input type="number" value="${r.e.rate}" style="width:90px" onchange="S.emps[${r.i}].rate=+this.value;payV()"></td><td>${r.tot.toFixed(1)}</td><td>${r.ot.toFixed(1)}</td><td><b>₪${r.pay.toLocaleString('he',{maximumFractionDigits:0})}</b></td></tr>`).join('')}</table></div>`}
+const hv=(i,d)=>{const w=(d+1)%7;if(w==6||d>7)return null;const r=Math.abs(Math.sin(i*31+d*7.3));if(r<.08)return 0;return w==5?+(3+r*2).toFixed(1):+(6+r*3.6).toFixed(1)};
+const hc=h=>h==null?'transparent':h==0?'#ff6b8133':h<4?'#ffb34755':h<7?'#6c8cff66':h<9?'#2ee6a655':'#9b6cffaa';
+function repV(){const m=isM(),L=m?S.emps:[me()];if(!m)S.rf=S.me;if(S.rf==null)S.rf=-1;
+ const ids=S.rf<0?S.emps.map((_,i)=>i):[S.rf],val=d=>{const v=ids.map(i=>hv(i,d)).filter(x=>x!=null);return v.length?v.reduce((a,b)=>a+b,0)/(S.rf<0?1:v.length):null},cells=[];
+ for(let i=0;i<2;i++)cells.push('');for(let d=1;d<=31;d++)cells.push(d);
+ const days=['א׳','ב׳','ג׳','ד׳','ה׳','ו׳','ש׳'],tot=[...Array(31)].reduce((a,_,d)=>a+(val(d+1)||0),0);
+ $('#v-rep').innerHTML=`<h1>דוחות נוכחות</h1><div class="sub">${m?'כל העובדים':'הדוח האישי שלי'} · כסלו–טבת תשפ״ז</div>
+ <div class="row2">${m?'<select onchange="S.rf=+this.value;repV()"><option value="-1">כל הצוות (סה״כ)</option>'+S.emps.map((e,i)=>`<option value="${i}" ${S.rf==i?'selected':''}>${e.n}</option>`).join('')+'</select>':''}<button class="btn sm">⬇ PDF</button><button class="btn sm gh">⬇ אקסל</button></div>
+ <div class="grid g2"><div class="card"><h3>לוח נוכחות – דצמבר 2026 <span>סה״כ ${tot.toFixed(0)} שעות</span></h3>
+ <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;text-align:center">${days.map(x=>`<small style="color:var(--m)">${x}</small>`).join('')}${cells.map(d=>{if(d==='')return'<div></div>';const v=val(d),w=(d+1)%7;return`<div title="${v==null?'':v.toFixed(1)+' שעות'}" style="background:${hc(v)};border:1px solid ${v==null?'var(--b)':'transparent'};border-radius:12px;min-height:62px;padding:6px;font-size:12px;text-align:right;${w==6?'opacity:.45':''}"><span style="color:var(--m)">${d}</span><div style="font-size:16px;font-weight:700;margin-top:4px">${v==null?(w==6?'שבת':''):v.toFixed(1)}</div></div>`}).join('')}</div>
+ <div class="row2" style="margin:14px 0 0;font-size:12px;color:var(--m)"><span>🟥 היעדרות</span><span>🟧 עד 4</span><span>🟦 4–7</span><span>🟩 7–9</span><span>🟪 9+</span></div></div>
+ <div class="card"><h3>סיכום</h3><table><tr><th>עובד</th><th>שעות</th><th>איחורים</th></tr>${L.filter(e=>S.rf<0||S.emps.indexOf(e)==S.rf).map(e=>{const i=S.emps.indexOf(e);return`<tr><td>${av(i)}${e.n}</td><td>${[...Array(31)].reduce((a,_,d)=>a+(hv(i,d+1)||0),0).toFixed(1)}</td><td>${e.late}</td></tr>`}).join('')}</table></div></div>`}
+function admV(){$('#v-adm').innerHTML=`<h1>ניהול</h1><div class="sub">עובדים, הרשאות והגדרות</div>
+ <div class="grid g2"><div class="card"><h3>עובדים <button class="btn sm" onclick="addE()">+ עובד חדש</button></h3><table><tr><th>שם</th><th>תפקיד</th><th>הרשאה</th></tr>${S.emps.map((e,i)=>`<tr><td>${av(i)}${e.n}</td><td>${e.role}</td><td><span class="pill ${e.mgr?'pb':'pm'}">${e.mgr?'מנהל':'עובד'}</span></td></tr>`).join('')}</table></div>
+ <div class="card"><h3>הגדרות</h3>${[['שעות עבודה ביום','8'],['סף איחור (דקות)','10'],['הפסקה אוטומטית (דקות)','30'],['יעד שעות שבועי','42']].map(s=>`<div class="row2"><span style="flex:1">${s[0]}</span><input value="${s[1]}" style="width:80px"></div>`).join('')}
+ <div class="row2"><span style="flex:1">לוח עברי – חסימת שבת וחגים</span><input type="checkbox" checked></div><div class="row2"><span style="flex:1">תזכורת סיום יום אוטומטית</span><input type="checkbox" checked></div></div></div>`}
+const addE=()=>{const n=prompt('שם העובד:');if(n){S.emps.push({n,role:'עובד',rate:50,mgr:false,st:'out',days:Array(14).fill(8),late:0,start:Date.now(),acc:0});admV();toast('העובד נוסף')}};
+function render(){({clock:clockV,me:()=>$('#v-me').innerHTML=meV(),tasks:tasksV,team:teamV,pay:payV,rep:repV,adm:admV})[S.tab]()}
+$('#me').innerHTML=S.emps.map((e,i)=>`<option value="${i}">${e.n}</option>`).join('');
+$('#me').onchange=e=>{S.me=+e.target.value;if(!isM()&&['team','pay','adm'].includes(S.tab))S.tab='clock';go(S.tab)};
+go('clock');
+</script>
+</body>
+</html>
