@@ -41,9 +41,11 @@ export function publicEmployee(e: Row) {
 }
 
 export function createApp(cfg: AppConfig) {
-  const { db, io } = cfg;
+  const { db } = cfg;
   const app = express();
   app.disable('x-powered-by');
+  // מאחורי הפרוקסי של Render (ושירותים דומים) כדי ש-req.ip ו-rate-limit יזהו כל משתמש בנפרד
+  if (cfg.production) app.set('trust proxy', 1);
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
 
@@ -57,7 +59,7 @@ export function createApp(cfg: AppConfig) {
 
   const emitPresence = (employeeId: string) => {
     const emp = db.get('SELECT name FROM employees WHERE id=?', [employeeId]);
-    io?.to('team').emit('presence:update', { employeeId, name: emp?.name, state: stateOf(db, employeeId), at: new Date().toISOString() });
+    cfg.io?.to('team').emit('presence:update', { employeeId, name: emp?.name, state: stateOf(db, employeeId), at: new Date().toISOString() });
   };
 
   // ---------- אימות והרשאות ----------
@@ -339,7 +341,7 @@ export function createApp(cfg: AppConfig) {
     const pinned = z.object({ pinned: z.boolean().default(true) }).parse(req.body ?? {}).pinned;
     db.run('UPDATE tasks SET pinned=? WHERE id=?', [pinned ? 1 : 0, t.id]);
     const out = taskOut(db.get('SELECT * FROM tasks WHERE id=?', [t.id])!);
-    if (pinned) io?.to(`user:${t.assignee_id}`).emit('task:pinned', out);
+    if (pinned) cfg.io?.to(`user:${t.assignee_id}`).emit('task:pinned', out);
     res.json(out);
   });
 
@@ -391,7 +393,7 @@ export function createApp(cfg: AppConfig) {
       audit(me(res).id, 'request', r.id, approve ? 'approve' : 'reject', { status: 'PENDING' }, { status: approve ? 'APPROVED' : 'REJECTED' });
     });
     const out = reqOut(db.get('SELECT * FROM requests WHERE id=?', [r.id])!);
-    io?.to(`user:${r.employee_id}`).emit('request:decided', out);
+    cfg.io?.to(`user:${r.employee_id}`).emit('request:decided', out);
     res.json(out);
   });
   function applyApproval(r: Row, actor: string) {

@@ -28,7 +28,7 @@ export interface DayInfo { blocked: boolean; shabbat: boolean; holiday?: string;
 export function dayInfo(day: string, useHebrew = true): DayInfo {
   const dow = dayOfWeek(day);
   const shabbat = dow === 6;
-  const hd = new HDate(new Date(day + 'T12:00:00')).renderGematriya();
+  const hd = new HDate(new Date(day + 'T12:00:00')).renderGematriya().replace(/[֑-ׇ]/g, '');
   if (!useHebrew) return { blocked: false, shabbat: false, short: false, hebrewDate: hd };
   const hol = holidaysOfYear(Number(day.slice(0, 4)));
   const name = hol.get(day);

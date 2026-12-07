@@ -6,13 +6,13 @@ import cron from 'node-cron';
 import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import { DB } from './db';
-import { createApp } from './app';
+import { AppConfig, createApp } from './app';
 import { seedIfEmpty } from './seed';
 import { autoCloseStale } from './services/clock';
 import { getSettings } from './services/settings';
 
 async function main() {
-  const dataDir = process.env.DATA_DIR ?? path.join(__dirname, '..', 'data');
+  const dataDir = process.env.DATA_DIR ?? path.join(import.meta.dirname, '..', 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   const db = await DB.open(path.join(dataDir, 'attendance.sqlite'));
 
@@ -26,11 +26,12 @@ async function main() {
   if (created) console.log(`נוצר משתמש מנהל ראשון.\n  אימייל: ${created.email}\n  סיסמה: ${created.password}\n  (הסיסמה מוצגת פעם אחת בלבד, שמור אותה)`);
 
   const production = process.env.NODE_ENV === 'production';
-  const clientDir = path.join(__dirname, '..', '..', 'client', 'dist');
-  const server = http.createServer();
+  const clientDir = path.join(import.meta.dirname, '..', '..', 'client', 'dist');
+  const cfg: AppConfig = { db, jwtSecret, production, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
+  const server = http.createServer(createApp(cfg));
   const io = new Server(server, { cors: production ? undefined : { origin: true, credentials: true } });
-  const app = createApp({ db, jwtSecret, io, production, clientDir: fs.existsSync(clientDir) ? clientDir : undefined });
-  server.on('request', app);
+  cfg.io = io;
 
   io.use((socket, next) => {
     try {
