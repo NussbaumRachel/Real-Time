@@ -3,7 +3,7 @@ services:
     name: real-time
     runtime: node
     plan: free
-    buildCommand: cd client && npm ci && npm run build && cd ../server && npm ci
+    buildCommand: cd client && npm ci --include=dev && npm run build && cd ../server && npm ci --include=dev
     startCommand: cd server && npm start
     healthCheckPath: /
     envVars:
