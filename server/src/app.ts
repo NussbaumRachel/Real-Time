@@ -36,6 +36,8 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקי�
 const monthStr = z.string().regex(/^\d{4}-\d{2}$/, 'חודש לא תקין');
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינה');
 const SPEC_MAX = 100_000;
+/** הערכת זמן למשימה, בדקות: עד 100 שעות */
+const estimateMin = z.number().int('הערכת הזמן צריכה להיות במספר שלם של דקות').min(1, 'הערכת זמן חייבת להיות חיובית').max(6000, 'הערכת זמן עד 100 שעות');
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
 const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title,
@@ -314,6 +316,7 @@ export function createApp(cfg: AppConfig) {
       claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
       projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
       subtasks: t.sub_total ? { total: t.sub_total as number, done: t.sub_done as number } : null,
+      estimateMin: t.estimate_min ?? null,
     };
   }
   const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
@@ -335,6 +338,7 @@ export function createApp(cfg: AppConfig) {
     assigneeId: z.string().nullable().optional(), // מנהל בלבד; null = פתוחה לכולם
     open: z.boolean().optional(), // כל עובד יכול ליצור משימה פתוחה לכולם
     projectId: z.string().nullable().optional(),
+    estimateMin: estimateMin.nullable().optional(),
   });
   const checkProject = (id: string | null | undefined) => {
     if (id && !db.get('SELECT 1 x FROM projects WHERE id=?', [id])) throw new HttpError(400, 'הפרויקט לא נמצא.');
@@ -426,9 +430,9 @@ export function createApp(cfg: AppConfig) {
     checkProject(b.projectId);
     const id = newId();
     const now = new Date().toISOString();
-    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)', [
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
       id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
-      b.projectId ?? null,
+      b.projectId ?? null, b.estimateMin ?? null,
     ]);
     const out = taskFor(id, res);
     if (out.open) emitTask('task:open', out);
@@ -446,9 +450,10 @@ export function createApp(cfg: AppConfig) {
     // משימה שהושלמה או עברה לאחראי אחר: השעונים שרצים עליה נעצרים
     if ((b.status === 'DONE' && t.status !== 'DONE') || assignee !== t.assignee_id) stopAllOnTask(db, t.id);
     checkProject(b.projectId);
-    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=? WHERE id=?', [
+    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=?,estimate_min=? WHERE id=?', [
       b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
-      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId, t.id,
+      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId,
+      b.estimateMin === undefined ? t.estimate_min : b.estimateMin, t.id,
     ]);
     const out = taskFor(t.id, res);
     if (assignee !== t.assignee_id) {
@@ -565,6 +570,7 @@ export function createApp(cfg: AppConfig) {
           title: z.string().trim().min(1, 'לכל תת־משימה צריכה להיות כותרת').max(200),
           description: z.string().max(2000).nullable().optional(),
           priority: z.number().int().min(1).max(3).default(2),
+          estimateMin: estimateMin.nullable().optional(),
           target: z.enum(['me', 'open']),
         })).min(1, 'לא נבחרו תתי־משימות לשמירה').max(30),
       })
@@ -574,8 +580,9 @@ export function createApp(cfg: AppConfig) {
       items.map(i => {
         const id = newId();
         const assignee = i.target === 'me' ? me(res).id : null;
-        db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,parent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
+        db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,parent_id,estimate_min) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [
           id, i.title, i.description?.trim() || null, 'TODO', i.priority, t.due_date, assignee, me(res).id, now, assignee ? now : null, t.project_id, t.id,
+          i.estimateMin ?? null,
         ]);
         return id;
       }),

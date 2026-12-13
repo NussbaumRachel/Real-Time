@@ -1,6 +1,6 @@
 import { FormEvent, MouseEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { fmtHMS, today, useLoad, useSocketEvent } from '../util';
+import { fmtHMS, fmtMin, today, useLoad, useSocketEvent } from '../util';
 import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
 import SplitDialog from './SplitDialog';
 import TaskPage from './TaskPage';
@@ -142,6 +142,12 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   const openCard = (e: MouseEvent, t: any) => {
     if (!(e.target as HTMLElement).closest('button,select,input,a')) setEditingId(t.id);
   };
+  // הערכת זמן מול מה שנמדד: אדום כשחורגים מההערכה
+  const estTag = (t: any) => {
+    if (!t.estimateMin) return null;
+    const over = liveSec(t) > t.estimateMin * 60;
+    return <span className={'est' + (over ? ' over' : '')} title={over ? 'הזמן שנמדד עבר את ההערכה' : 'הערכת זמן'}>/ הערכה {fmtMin(t.estimateMin)}{over && ' ⚠'}</span>;
+  };
   const dueTag = (t: any) => t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>;
 
   if (editingId) return <TaskPage key={editingId} me={me} taskId={editingId} onBack={() => { setEditingId(null); reload(); }} onChanged={reload} onOpenTask={setEditingId} />;
@@ -233,7 +239,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
               <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.title}</button>
               {meta(t)}
               <div className="row">
-                <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}</span>
+                <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}{t.estimateMin && ` · הערכה ${fmtMin(t.estimateMin)}`}</span>
                 {dueTag(t)}
               </div>
               <div className="row">
@@ -260,6 +266,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
                 </div>
                 <div className="row">
                   {timerCtl(t)}
+                  {estTag(t)}
                   {t.myAutoStopAt && t.myRunningSince && <span className="muted">ייעצר אוטומטית</span>}
                 </div>
                 <div className="row">

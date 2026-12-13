@@ -12,6 +12,8 @@ export interface SubtaskSuggestion {
   title: string;
   description: string;
   priority: 1 | 2 | 3;
+  /** הערכת זמן בדקות */
+  estimateMin: number;
 }
 /** פונקציה שמציעה תתי־משימות. בבדיקות מחליפים אותה בגרסה מזויפת שלא פונה לרשת. */
 export type Splitter = (input: SplitInput) => Promise<SubtaskSuggestion[]>;
@@ -29,6 +31,7 @@ const SplitSchema = z.object({
         title: z.string().describe('כותרת קצרה וברורה בעברית, עד 120 תווים'),
         description: z.string().describe('מה בדיוק צריך לעשות ואיך יודעים שזה גמור, בעברית'),
         priority: z.number().int().describe('1 = נמוכה, 2 = רגילה, 3 = גבוהה'),
+        estimate_minutes: z.number().int().describe('הערכה כמה דקות עבודה נטו תיקח תת־המשימה לעובד אחד'),
       }),
     )
     .describe('תתי־המשימות לפי סדר הביצוע המומלץ'),
@@ -43,8 +46,11 @@ const INSTRUCTIONS = `אתה מנהל פרויקטים טכני בצוות פי�
 - בתיאור כתוב מה צריך לעשות ומתי זה נחשב גמור.
 - סדר את תתי־המשימות לפי סדר הביצוע ההגיוני, ותן עדיפות גבוהה למה שחוסם משימות אחרות.
 - בדרך כלל 3 עד 8 תתי־משימות. אם המשימה כבר קטנה, החזר מעט תתי־משימות.
+- לכל תת־משימה תן הערכה מציאותית של זמן עבודה נטו בדקות, כולל בדיקה. עדיף להעריך מעט יותר מאשר מעט פחות.
 - כתוב הכול בעברית.`;
 
+/** מעגל ל-5 דקות, בין 5 דקות ל-100 שעות */
+export const roundEstimate = (min: number) => Math.min(6000, Math.max(5, Math.round((Number.isFinite(min) ? min : 60) / 5) * 5));
 const clampPriority = (n: number): 1 | 2 | 3 => (n <= 1 ? 1 : n >= 3 ? 3 : 2);
 
 /** יוצר פונקציית פירוק שקוראת ל-Claude. האפיון נשמר במטמון (prompt caching) כי הוא חוזר בכל פירוק של אותו פרויקט. */
@@ -77,7 +83,10 @@ export function createClaudeSplitter(client: Anthropic = new Anthropic()): Split
       return parsed.subtasks
         .filter(s => s.title.trim())
         .slice(0, 20)
-        .map(s => ({ title: s.title.trim().slice(0, 200), description: s.description.trim().slice(0, 2000), priority: clampPriority(s.priority) }));
+        .map(s => ({
+          title: s.title.trim().slice(0, 200), description: s.description.trim().slice(0, 2000), priority: clampPriority(s.priority),
+          estimateMin: roundEstimate(s.estimate_minutes),
+        }));
     } catch (e) {
       if (e instanceof SplitError) throw e;
       if (e instanceof Anthropic.AuthenticationError) throw new SplitError(503, 'מפתח ה-API של Claude לא תקין. יש לבדוק את ANTHROPIC_API_KEY.');

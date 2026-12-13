@@ -331,3 +331,8 @@ blockquote.question{margin:8px 0;padding:10px 14px;border-inline-start:4px solid
 .link{all:unset;cursor:pointer;color:var(--a);font-weight:600}.link:hover{text-decoration:underline}
 .link:focus-visible{outline:2px solid var(--a);outline-offset:2px;border-radius:4px}
 .sub-of{margin-top:12px}
+
+/* הערכת זמן */
+.est{font-size:12px;color:var(--m)}.est.over{color:var(--r);font-weight:600}
+label.inline{flex-direction:row;align-items:center;gap:6px;white-space:nowrap}
+input.num{width:90px}

@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { fmtHMS, useLoad, useSocketEvent } from '../util';
+import { fmtHMS, fmtMin, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 import SubtaskProgress from './Progress';
@@ -12,6 +12,9 @@ const OPEN = '__open';
 export interface TaskComment {
   id: string; taskId: string; authorId: string; authorName: string; toId: string | null; toName: string | null; body: string; createdAt: string;
 }
+
+/** שדה ההערכה הוא בשעות (למשל 1.5); בשרת נשמר בדקות */
+const estimateOf = (h: string) => (h.trim() && +h > 0 ? Math.min(6000, Math.max(1, Math.round(+h * 60))) : null);
 
 const stamp = (iso: string) =>
   new Date(iso).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' });
@@ -33,7 +36,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
 
   const canEdit = !!task && (isM || task.assigneeId === me.id);
-  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string } | null>(null);
+  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; estimateH: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   // ממלאים את הטופס פעם אחת כשהמשימה נטענת
@@ -42,12 +45,14 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
       setForm({
         title: task.title, description: task.description ?? '', status: task.status, priority: task.priority,
         dueDate: task.dueDate ?? '', projectId: task.projectId ?? '', assigneeId: task.assigneeId ?? OPEN,
+        estimateH: task.estimateMin ? String(Math.round((task.estimateMin / 60) * 100) / 100) : '',
       });
     }
   }, [task, form]);
   const dirty = !!task && !!form && (
     form.title !== task.title || form.description !== (task.description ?? '') || form.status !== task.status || form.priority !== task.priority ||
-    form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN)
+    form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN) ||
+    estimateOf(form.estimateH) !== (task.estimateMin ?? null)
   );
 
   const save = async (e: FormEvent) => {
@@ -57,7 +62,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
     try {
       const body: Record<string, unknown> = {
         title: form.title, description: form.description.trim() || null, status: form.status, priority: form.priority,
-        dueDate: form.dueDate || null, projectId: form.projectId || null,
+        dueDate: form.dueDate || null, projectId: form.projectId || null, estimateMin: estimateOf(form.estimateH),
       };
       if (isM) body.assigneeId = form.assigneeId === OPEN ? null : form.assigneeId;
       const out = await api(`/tasks/${taskId}`, { method: 'PATCH', body });
@@ -135,7 +140,16 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
                 </select>
               </label>
               <label>תאריך יעד<input type="date" value={form.dueDate} onChange={e => set({ dueDate: e.target.value })} /></label>
+              <label>הערכת זמן (שעות)
+                <input type="number" min={0} max={100} step={0.25} value={form.estimateH} onChange={e => set({ estimateH: e.target.value })} className="num" />
+              </label>
             </div>
+            {task.estimateMin && (
+              <p className={'muted' + (task.trackedSec > task.estimateMin * 60 ? ' dn' : '')}>
+                הושקעו {fmtMin(task.trackedSec / 60)} מתוך הערכה של {fmtMin(task.estimateMin)}
+                {task.trackedSec > task.estimateMin * 60 && ` · חריגה של ${fmtMin(task.trackedSec / 60 - task.estimateMin)}`}
+              </p>
+            )}
             <div className="row2">
               <label>פרויקט
                 <select value={form.projectId} onChange={e => set({ projectId: e.target.value })}>

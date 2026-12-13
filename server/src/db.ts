@@ -60,7 +60,7 @@ const TASKS_COLUMNS = `
   id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'TODO',
   priority INTEGER NOT NULL DEFAULT 2, pinned INTEGER NOT NULL DEFAULT 0, due_date TEXT,
   assignee_id TEXT, created_by_id TEXT NOT NULL, created_at TEXT NOT NULL, claimed_at TEXT,
-  project_id TEXT, parent_id TEXT`;
+  project_id TEXT, parent_id TEXT, estimate_min INTEGER`;
 
 /** שדרוג מסדים שנוצרו בגרסה קודמת. כל שלב בודק בעצמו אם הוא נדרש. */
 function migrate(db: DB) {
@@ -79,6 +79,8 @@ function migrate(db: DB) {
   const names = new Set(db.all('PRAGMA table_info(tasks)').map(c => c.name));
   if (!names.has('project_id')) db.run('ALTER TABLE tasks ADD COLUMN project_id TEXT');
   if (!names.has('parent_id')) db.run('ALTER TABLE tasks ADD COLUMN parent_id TEXT');
+  // הערכת זמן בדקות (מה-AI או ידנית), להשוואה מול הזמן שנמדד בשעונים
+  if (!names.has('estimate_min')) db.run('ALTER TABLE tasks ADD COLUMN estimate_min INTEGER');
 }
 
 const SCHEMA = `

@@ -517,8 +517,8 @@ describe('פרויקטים ופירוק משימות בעזרת AI', () => {
     const splitter = async (input: SplitInput) => {
       calls.push(input);
       return [
-        { title: 'לבנות טבלת כלים', description: 'כולל כמות במלאי', priority: 3 as const },
-        { title: 'מסך הזמנה', description: 'בחירת תאריך', priority: 2 as const },
+        { title: 'לבנות טבלת כלים', description: 'כולל כמות במלאי', priority: 3 as const, estimateMin: 120 },
+        { title: 'מסך הזמנה', description: 'בחירת תאריך', priority: 2 as const, estimateMin: 90 },
       ];
     };
     return { calls, splitter };
@@ -598,13 +598,13 @@ describe('פרויקטים ופירוק משימות בעזרת AI', () => {
           sent = params;
           return {
             stop_reason: 'end_turn',
-            parsed_output: { subtasks: [{ title: '  לבנות API  ', description: 'd', priority: 7 }, { title: ' ', description: '', priority: 2 }] },
+            parsed_output: { subtasks: [{ title: '  לבנות API  ', description: 'd', priority: 7, estimate_minutes: 92 }, { title: ' ', description: '', priority: 2, estimate_minutes: 30 }] },
           };
         },
       },
     } as any;
     const out = await createClaudeSplitter(client)({ projectName: 'פ', spec: SPEC, title: 'מ', description: null });
-    expect(out).toEqual([{ title: 'לבנות API', description: 'd', priority: 3 }]);
+    expect(out).toEqual([{ title: 'לבנות API', description: 'd', priority: 3, estimateMin: 90 }]);
     expect(sent.model).toBe('claude-opus-5-5');
     expect(sent.system.at(-1)).toMatchObject({ cache_control: { type: 'ephemeral' } });
     expect(sent.system.at(-1).text).toContain(SPEC);
@@ -719,5 +719,25 @@ describe('התקדמות משימת־אב', () => {
     expect(done).toEqual([{ room: `user:${empId}`, event: 'task:subtasks-done', payload: { taskId: parent.id, title: 'אב', total: 2 } }]);
     // האב עצמו לא נסגר אוטומטית
     expect((await a.get(`/api/tasks/${parent.id}`).expect(200)).body.status).toBe('TODO');
+  });
+});
+
+describe('הערכת זמן מול זמן בפועל', () => {
+  it('הערכה נשמרת ביצירה, בעריכה ובתתי־משימות, ונבדקת', async () => {
+    const { login } = await setup();
+    const a = await login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה', estimateMin: 120 }).expect(201)).body;
+    expect(t.estimateMin).toBe(120);
+    expect((await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: 45 }).expect(200)).body.estimateMin).toBe(45);
+    expect((await a.patch(`/api/tasks/${t.id}`).send({ title: 'שם חדש' }).expect(200)).body.estimateMin).toBe(45);
+    expect((await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: null }).expect(200)).body.estimateMin).toBeNull();
+    await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: 0 }).expect(400);
+    await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: 10_000 }).expect(400);
+    const subs = (await a.post(`/api/tasks/${t.id}/subtasks`).send({ items: [{ title: 'א', target: 'me', estimateMin: 30 }, { title: 'ב', target: 'open' }] }).expect(201)).body;
+    expect(subs.map((s: any) => s.estimateMin)).toEqual([30, null]);
+  });
+  it('עיגול הערכת ה-AI', async () => {
+    const { roundEstimate } = await import('../src/services/aiSplit');
+    expect([roundEstimate(0), roundEstimate(92), roundEstimate(1e9), roundEstimate(NaN)]).toEqual([5, 90, 6000, 60]);
   });
 });
