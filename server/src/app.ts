@@ -11,6 +11,8 @@ import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf }
 import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
 import { dayInfo } from './services/calendar';
+import { Splitter, SplitError } from './services/aiSplit';
+import { applyStopDecisions, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
 export interface AppConfig {
@@ -20,6 +22,8 @@ export interface AppConfig {
   production?: boolean;
   loginRateLimit?: number;
   clientDir?: string;
+  /** פירוק משימות בעזרת AI. בלי splitter (אין ANTHROPIC_API_KEY) הכפתור מחזיר הודעה שהשירות לא הוגדר. */
+  splitter?: Splitter | null;
 }
 type User = { id: string; role: 'EMPLOYEE' | 'MANAGER'; name: string };
 
@@ -32,6 +36,10 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקי�
 const monthStr = z.string().regex(/^\d{4}-\d{2}$/, 'חודש לא תקין');
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינה');
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
+const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title FROM tasks t
+  LEFT JOIN employees a ON a.id=t.assignee_id LEFT JOIN employees c ON c.id=t.created_by_id
+  LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN tasks par ON par.id=t.parent_id`;
 
 export function publicEmployee(e: Row) {
   return {
@@ -176,6 +184,7 @@ export function createApp(cfg: AppConfig) {
     const weekSec = [...shiftsByDay(employeeId, wk, addDays(wk, 6), now).values()].reduce((a, b) => a + b, 0);
     return {
       state: stateOf(db, employeeId), shiftStartedAt: sh?.start_at ?? null, serverNow: now.toISOString(),
+      taskTimers: runningTimers(db, employeeId, now), // לשאלה "מה לעשות עם שעוני המשימות" ביציאה להפסקה או בסיום יום
       todayNetSec: net, todayBreakSec: brk, weekNetSec: weekSec, weeklyTargetSec: set.weeklyTargetHours * 3600,
       todayShifts: todayShifts.map(s => ({
         id: s.id, startAt: s.start_at, endAt: s.end_at, needsFix: !!s.needs_fix,
@@ -258,8 +267,9 @@ export function createApp(cfg: AppConfig) {
       avgDailyHours: workedDays ? round2(sumSec(month) / 3600 / workedDays) : 0, lateCount: lateCount(id, from, to),
       weeklyTargetHours: getSettings(db).weeklyTargetHours, byDay,
       openTasks: db
-        .all(`SELECT * FROM tasks WHERE assignee_id=? AND status<>'DONE' ORDER BY pinned DESC, priority DESC, due_date`, [id])
+        .all(`${TASK_SELECT} WHERE t.assignee_id=? AND t.status<>'DONE' ORDER BY t.pinned DESC, t.priority DESC, t.due_date`, [id])
         .map(taskOut),
+      unclaimedTasks: db.get(`SELECT COUNT(*) n FROM tasks WHERE assignee_id IS NULL AND status<>'DONE'`)!.n,
     });
   });
 
@@ -291,58 +301,241 @@ export function createApp(cfg: AppConfig) {
   });
 
   // ---------- משימות ----------
+  // משימה בלי אחראי (assignee_id ריק) היא "פתוחה לכולם": כל עובד רואה אותה ויכול לקחת אותה לאחריותו.
   function taskOut(t: Row) {
     const overdue = !!t.due_date && t.status !== 'DONE' && t.due_date < localDay(new Date());
     return {
       id: t.id, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
-      dueDate: t.due_date, assigneeId: t.assignee_id, createdById: t.created_by_id, createdAt: t.created_at, overdue,
+      dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, open: !t.assignee_id,
+      claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
+      projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
     };
   }
+  const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
+  /** משימות עם זמן מצטבר ומצב השעון של המשתמש המחובר */
+  const withTime = (rows: Row[], userId: string) => {
+    const sum = taskTimeSummary(db, rows.map(r => r.id), userId);
+    return rows.map(r => ({ ...taskOut(r), ...sum.get(r.id)! }));
+  };
+  const taskFor = (id: string, res: Response) => withTime([getTask(id)!], me(res).id)[0];
+  /** עדכון לכל הצוות: משימה נפתחה, נלקחה או הוחזרה ללוח */
+  const emitTask = (event: 'task:open' | 'task:claimed', out: unknown) => cfg.io?.to('all').emit(event, out);
+
   const taskBody = z.object({
     title: z.string().trim().min(1, 'חסרה כותרת').max(200),
     description: z.string().max(2000).nullable().optional(),
     status: z.enum(['TODO', 'DOING', 'DONE']).optional(),
     priority: z.number().int().min(1).max(3).optional(),
     dueDate: isoDate.nullable().optional(),
-    assigneeId: z.string().optional(),
+    assigneeId: z.string().nullable().optional(), // מנהל בלבד; null = פתוחה לכולם
+    open: z.boolean().optional(), // כל עובד יכול ליצור משימה פתוחה לכולם
+    projectId: z.string().nullable().optional(),
   });
+  const checkProject = (id: string | null | undefined) => {
+    if (id && !db.get('SELECT 1 x FROM projects WHERE id=?', [id])) throw new HttpError(400, 'הפרויקט לא נמצא.');
+  };
+  const ORDER = 'ORDER BY t.pinned DESC, t.priority DESC, t.created_at DESC';
   api.get('/tasks', (req, res) => {
     const q = z.object({ assigneeId: z.string().optional() }).parse(req.query);
     const rows =
       me(res).role === 'MANAGER'
-        ? db.all(`SELECT * FROM tasks ${q.assigneeId ? 'WHERE assignee_id=?' : ''} ORDER BY pinned DESC, priority DESC, created_at DESC`, q.assigneeId ? [q.assigneeId] : [])
-        : db.all('SELECT * FROM tasks WHERE assignee_id=? ORDER BY pinned DESC, priority DESC, created_at DESC', [me(res).id]);
-    res.json(rows.map(taskOut));
+        ? db.all(`${TASK_SELECT} ${q.assigneeId ? 'WHERE t.assignee_id=?' : ''} ${ORDER}`, q.assigneeId ? [q.assigneeId] : [])
+        : db.all(`${TASK_SELECT} WHERE t.assignee_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE') ${ORDER}`, [me(res).id]);
+    res.json(withTime(rows, me(res).id));
   });
   api.post('/tasks', (req, res) => {
     const b = taskBody.parse(req.body);
-    const assignee = me(res).role === 'MANAGER' ? (b.assigneeId ?? me(res).id) : me(res).id;
-    if (!db.get('SELECT 1 x FROM employees WHERE id=?', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
+    const isManager = me(res).role === 'MANAGER';
+    const assignee = b.open || (isManager && b.assigneeId === null) ? null : isManager ? (b.assigneeId ?? me(res).id) : me(res).id;
+    if (assignee && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
+    checkProject(b.projectId);
     const id = newId();
-    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)', [
-      id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, new Date().toISOString(),
+    const now = new Date().toISOString();
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)', [
+      id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
+      b.projectId ?? null,
     ]);
-    res.status(201).json(taskOut(db.get('SELECT * FROM tasks WHERE id=?', [id])!));
+    const out = taskFor(id, res);
+    if (out.open) emitTask('task:open', out);
+    res.status(201).json(out);
   });
   api.patch('/tasks/:id', (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    // עובד עורך רק משימות שלו. משימה פתוחה צריך קודם לקחת.
     if (!t || (me(res).role !== 'MANAGER' && t.assignee_id !== me(res).id)) throw new HttpError(404, 'המשימה לא נמצאה.');
     const b = taskBody.partial().parse(req.body);
-    const assignee = me(res).role === 'MANAGER' ? (b.assigneeId ?? t.assignee_id) : t.assignee_id;
-    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=? WHERE id=?', [
+    const assignee = me(res).role === 'MANAGER' && b.assigneeId !== undefined ? b.assigneeId : t.assignee_id;
+    if (assignee && assignee !== t.assignee_id && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee]))
+      throw new HttpError(400, 'העובד לא נמצא.');
+    const claimedAt = assignee === t.assignee_id ? t.claimed_at : assignee ? new Date().toISOString() : null;
+    // משימה שהושלמה או עברה לאחראי אחר: השעונים שרצים עליה נעצרים
+    if ((b.status === 'DONE' && t.status !== 'DONE') || assignee !== t.assignee_id) stopAllOnTask(db, t.id);
+    checkProject(b.projectId);
+    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=? WHERE id=?', [
       b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
-      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, t.id,
+      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId, t.id,
     ]);
-    res.json(taskOut(db.get('SELECT * FROM tasks WHERE id=?', [t.id])!));
+    const out = taskFor(t.id, res);
+    if (assignee !== t.assignee_id) {
+      audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
+      emitTask(assignee ? 'task:claimed' : 'task:open', out);
+    }
+    res.json(out);
+  });
+  api.post('/tasks/:id/claim', (req, res) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.status === 'DONE') throw new HttpError(409, 'המשימה כבר הושלמה.');
+    // עדכון מותנה: רק אם המשימה עדיין פתוחה. מי שלחץ שני מקבל הודעה ולא דורס את הראשון.
+    const changed = db.run('UPDATE tasks SET assignee_id=?, claimed_at=? WHERE id=? AND assignee_id IS NULL', [
+      me(res).id, new Date().toISOString(), t.id,
+    ]);
+    if (!changed) {
+      const owner = db.get('SELECT name FROM employees WHERE id=?', [t.assignee_id]);
+      throw new HttpError(409, owner ? `המשימה כבר נלקחה על ידי ${owner.name}.` : 'המשימה כבר נלקחה.');
+    }
+    audit(me(res).id, 'task', t.id, 'claim', { assigneeId: null }, { assigneeId: me(res).id });
+    const out = taskFor(t.id, res);
+    emitTask('task:claimed', out);
+    res.json(out);
+  });
+  api.post('/tasks/:id/release', (req, res) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    if (!t || (me(res).role !== 'MANAGER' && t.assignee_id !== me(res).id)) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (!t.assignee_id) throw new HttpError(409, 'המשימה כבר פתוחה לכולם.');
+    if (t.status === 'DONE') throw new HttpError(409, 'אי אפשר להחזיר ללוח משימה שהושלמה.');
+    // משימה שחוזרת ללוח מתחילה מחדש ב"לביצוע"
+    stopAllOnTask(db, t.id);
+    db.run(`UPDATE tasks SET assignee_id=NULL, claimed_at=NULL, status='TODO' WHERE id=?`, [t.id]);
+    audit(me(res).id, 'task', t.id, 'release', { assigneeId: t.assignee_id, status: t.status }, { assigneeId: null, status: 'TODO' });
+    const out = taskFor(t.id, res);
+    emitTask('task:open', out);
+    res.json(out);
   });
   api.post('/tasks/:id/pin', manager, (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
     if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
     const pinned = z.object({ pinned: z.boolean().default(true) }).parse(req.body ?? {}).pinned;
     db.run('UPDATE tasks SET pinned=? WHERE id=?', [pinned ? 1 : 0, t.id]);
-    const out = taskOut(db.get('SELECT * FROM tasks WHERE id=?', [t.id])!);
-    if (pinned) cfg.io?.to(`user:${t.assignee_id}`).emit('task:pinned', out);
+    const out = taskFor(t.id, res);
+    // משימה פתוחה שהוקפצה: כל הצוות מקבל התראה
+    if (pinned) cfg.io?.to(t.assignee_id ? `user:${t.assignee_id}` : 'all').emit('task:pinned', out);
     res.json(out);
+  });
+
+  // ---------- פרויקטים ופירוק משימות בעזרת AI ----------
+  const projectOut = (p: Row) => ({ id: p.id, name: p.name, spec: p.spec, active: !!p.active, updatedAt: p.updated_at });
+  const projectBody = z.object({
+    name: z.string().trim().min(1, 'חסר שם לפרויקט').max(120),
+    spec: z.string().max(40_000, 'האפיון ארוך מדי (עד 40,000 תווים)').default(''),
+    active: z.boolean().optional(),
+  });
+  api.get('/projects', (_req, res) => {
+    const rows = db.all(`SELECT * FROM projects ${me(res).role === 'MANAGER' ? '' : 'WHERE active=1'} ORDER BY active DESC, name`);
+    res.json(rows.map(projectOut));
+  });
+  api.post('/projects', manager, (req, res) => {
+    const b = projectBody.parse(req.body);
+    const id = newId();
+    const now = new Date().toISOString();
+    db.run('INSERT INTO projects(id,name,spec,active,created_at,updated_at) VALUES(?,?,?,?,?,?)', [id, b.name, b.spec, b.active === false ? 0 : 1, now, now]);
+    audit(me(res).id, 'project', id, 'create', undefined, { name: b.name });
+    res.status(201).json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [id])!));
+  });
+  api.put('/projects/:id', manager, (req, res) => {
+    const p = db.get('SELECT * FROM projects WHERE id=?', [req.params.id]);
+    if (!p) throw new HttpError(404, 'הפרויקט לא נמצא.');
+    const b = projectBody.partial().parse(req.body);
+    const next = { name: b.name ?? p.name, spec: b.spec ?? p.spec, active: b.active === undefined ? p.active : b.active ? 1 : 0 };
+    db.run('UPDATE projects SET name=?,spec=?,active=?,updated_at=? WHERE id=?', [next.name, next.spec, next.active, new Date().toISOString(), p.id]);
+    audit(me(res).id, 'project', p.id, 'update', { name: p.name, specLength: p.spec.length, active: !!p.active }, { name: next.name, specLength: next.spec.length, active: !!next.active });
+    res.json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [p.id])!));
+  });
+
+  /** מי רשאי לפרק משימה: מנהל, האחראי עליה, או מי שהעלה משימה שעדיין פתוחה לכולם */
+  const splittableTask = (id: string, res: Response) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
+    const u = me(res);
+    if (!t || !(u.role === 'MANAGER' || t.assignee_id === u.id || (!t.assignee_id && t.created_by_id === u.id)))
+      throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.status === 'DONE') throw new HttpError(409, 'אי אפשר לפרק משימה שהושלמה.');
+    return t;
+  };
+  const splitLimiter = rateLimit({
+    windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false,
+    keyGenerator: (_req, res) => (res as Response).locals.user.id,
+    message: { error: 'יותר מדי בקשות פירוק. נסו שוב בעוד דקה.' },
+  });
+  api.post('/tasks/:id/split/suggest', splitLimiter, async (req, res) => {
+    const t = splittableTask(String(req.params.id), res);
+    const { projectId } = z.object({ projectId: z.string().optional() }).parse(req.body ?? {});
+    const pid = projectId ?? t.project_id;
+    if (!pid) throw new HttpError(400, 'יש לבחור פרויקט כדי שה-AI יפרק לפי האפיון שלו.');
+    const project = db.get('SELECT * FROM projects WHERE id=? AND active=1', [pid]);
+    if (!project) throw new HttpError(400, 'הפרויקט לא נמצא.');
+    if (!project.spec.trim()) throw new HttpError(400, 'לפרויקט הזה עדיין אין אפיון. מנהל צריך להוסיף אותו קודם.');
+    if (!cfg.splitter) throw new HttpError(503, 'פירוק בעזרת AI עדיין לא הוגדר בשרת (חסר ANTHROPIC_API_KEY).');
+    // שומרים את הפרויקט על המשימה, כדי שבפעם הבאה לא יצטרכו לבחור שוב
+    if (t.project_id !== pid) db.run('UPDATE tasks SET project_id=? WHERE id=?', [pid, t.id]);
+    const subtasks = await cfg.splitter({ projectName: project.name, spec: project.spec, title: t.title, description: t.description });
+    res.json({ projectId: pid, subtasks });
+  });
+  api.post('/tasks/:id/subtasks', (req, res) => {
+    const t = splittableTask(String(req.params.id), res);
+    // כל תת־משימה הולכת ללוח הפתוח (open) או לאחריות מי שפירק (me)
+    const { items } = z
+      .object({
+        items: z.array(z.object({
+          title: z.string().trim().min(1, 'לכל תת־משימה צריכה להיות כותרת').max(200),
+          description: z.string().max(2000).nullable().optional(),
+          priority: z.number().int().min(1).max(3).default(2),
+          target: z.enum(['me', 'open']),
+        })).min(1, 'לא נבחרו תתי־משימות לשמירה').max(30),
+      })
+      .parse(req.body);
+    const now = new Date().toISOString();
+    const ids = db.tx(() =>
+      items.map(i => {
+        const id = newId();
+        const assignee = i.target === 'me' ? me(res).id : null;
+        db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,parent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
+          id, i.title, i.description?.trim() || null, 'TODO', i.priority, t.due_date, assignee, me(res).id, now, assignee ? now : null, t.project_id, t.id,
+        ]);
+        return id;
+      }),
+    );
+    audit(me(res).id, 'task', t.id, 'split', undefined, { subtasks: ids.length, open: items.filter(i => i.target === 'open').length });
+    const created = withTime(ids.map(id => getTask(id)!), me(res).id);
+    created.filter(c => c.open).forEach(c => emitTask('task:open', c));
+    res.status(201).json(created);
+  });
+
+  // ---------- שעוני משימות ----------
+  api.get('/task-timers', (_req, res) => res.json({ running: runningTimers(db, me(res).id) }));
+  api.post('/tasks/:id/timer/start', (req, res) => {
+    // pause: שעונים רצים שהמשתמש בחר להשהות. שעונים שלא ברשימה ממשיכים לרוץ במקביל.
+    const { pause } = z.object({ pause: z.array(z.string()).max(50).default([]) }).parse(req.body ?? {});
+    startTimer(db, me(res).id, String(req.params.id), pause);
+    res.json({ running: runningTimers(db, me(res).id), task: taskFor(String(req.params.id), res) });
+  });
+  api.post('/tasks/:id/timer/stop', (req, res) => {
+    if (!stopTimer(db, me(res).id, String(req.params.id))) throw new HttpError(409, 'השעון של המשימה הזו לא רץ.');
+    res.json({ running: runningTimers(db, me(res).id), task: taskFor(String(req.params.id), res) });
+  });
+  api.post('/task-timers/decide', (req, res) => {
+    // ביציאה להפסקה או בסיום יום: לכל שעון רץ - לעצור עכשיו, לעצור בעוד X דקות, או להשאיר לרוץ
+    const { items } = z
+      .object({
+        items: z.array(z.object({
+          taskId: z.string(),
+          action: z.enum(['now', 'later', 'keep']),
+          minutes: z.number().int().min(1, 'יש לבחור לפחות דקה אחת').max(24 * 60).optional(),
+        })).max(50),
+      })
+      .parse(req.body);
+    if (items.some(i => i.action === 'later' && !i.minutes)) throw new HttpError(400, 'יש לבחור בעוד כמה דקות לעצור.');
+    applyStopDecisions(db, me(res).id, items);
+    res.json({ running: runningTimers(db, me(res).id) });
   });
 
   // ---------- בקשות ----------
@@ -578,7 +771,7 @@ export function createApp(cfg: AppConfig) {
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ZodError) return void res.status(400).json({ error: err.issues[0]?.message ?? 'קלט לא תקין', issues: err.issues });
-    if (err instanceof HttpError || err instanceof ClockError) return void res.status(err.status).json({ error: err.message });
+    if (err instanceof HttpError || err instanceof ClockError || err instanceof TimerError || err instanceof SplitError) return void res.status(err.status).json({ error: err.message });
     console.error('שגיאה לא צפויה:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'אירעה שגיאה בשרת.' });
   });
