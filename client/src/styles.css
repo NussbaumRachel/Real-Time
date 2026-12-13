@@ -69,3 +69,9 @@ label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--m)}
 .login form{display:flex;flex-direction:column;gap:14px}
 .muted{color:var(--m)}
 .right{margin-inline-start:auto}
+.modal-bg{position:fixed;inset:0;background:rgba(5,8,20,.7);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.modal{width:min(520px,100%);max-height:90vh;overflow:auto;margin:0}
+.seg{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.seg button{background:var(--p2);color:var(--t);border:1px solid var(--b);border-radius:10px;padding:6px 10px;cursor:pointer;font-size:13px}
+.seg button.on{border-color:var(--a);background:rgba(108,140,255,.18);font-weight:700}
+.tmr{font-variant-numeric:tabular-nums;font-weight:700}.tmr.run{color:var(--g)}

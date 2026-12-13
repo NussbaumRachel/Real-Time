@@ -1,6 +1,7 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { api } from '../api';
-import { useLoad, useSocketEvent } from '../util';
+import { fmtHMS, useLoad, useSocketEvent } from '../util';
+import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
@@ -12,7 +13,8 @@ const ALL = '__all';
 export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
   const notify = useToast();
   const isM = me.role === 'MANAGER';
-  const { data: tasks, error, reload } = useLoad<any[]>(() => api('/tasks'), [stamp]);
+  const fetchedAt = useRef(Date.now()); // מתי הגיעו הנתונים מהשרת, לחישוב שעונים חיים
+  const { data: tasks, error, reload } = useLoad<any[]>(() => api<any[]>('/tasks').then(d => { fetchedAt.current = Date.now(); return d; }), [stamp]);
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
@@ -23,6 +25,39 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
   // משימה פתוחה נוספה, נלקחה או הוחזרה ללוח, אצל מישהו אחר בצוות
   useSocketEvent('task:open', reload);
   useSocketEvent('task:claimed', reload);
+  useSocketEvent('task-timer:stopped', reload);
+
+  // שעונים חיים: הזמן מהשרת + מה שעבר מאז הטעינה
+  useTick();
+  const liveSec = (t: any) => {
+    if (!t.myRunningSince) return t.trackedSec ?? 0;
+    const sinceFetch = (Date.now() - fetchedAt.current) / 1000;
+    const stopAt = t.myAutoStopAt ? (Date.parse(t.myAutoStopAt) - fetchedAt.current) / 1000 : Infinity;
+    return t.trackedSec + Math.max(0, Math.min(sinceFetch, stopAt));
+  };
+  const [startFor, setStartFor] = useState<{ task: any; running: RunningTimer[] } | null>(null);
+  const startTimer = async (t: any) => {
+    try {
+      const { running } = await api<{ running: RunningTimer[] }>('/task-timers');
+      // שעונים אחרים רצים: שואלים אם להשהות אותם או להמשיך במקביל
+      if (running.length) setStartFor({ task: t, running });
+      else await run(() => api(`/tasks/${t.id}/timer/start`, { body: { pause: [] } }));
+    } catch (e: any) { notify(e.message, true); }
+  };
+  const confirmStart = (pause: string[]) => {
+    const t = startFor!.task;
+    setStartFor(null);
+    run(() => api(`/tasks/${t.id}/timer/start`, { body: { pause } }));
+  };
+  const stopTimer = (t: any) => run(() => api(`/tasks/${t.id}/timer/stop`, { method: 'POST', body: {} }));
+  const timerCtl = (t: any) => {
+    const mine = t.assigneeId === me.id && t.status !== 'DONE';
+    const sec = liveSec(t);
+    if (!mine) return sec > 0 ? <span className="tmr" title="זמן שהושקע במשימה">⏱ {fmtHMS(sec)}</span> : null;
+    return t.myRunningSince
+      ? <button className="btn sm gh" onClick={() => stopTimer(t)} aria-label="עצור שעון משימה"><span className="tmr run">⏸ {fmtHMS(sec)}</span></button>
+      : <button className="btn sm gh" onClick={() => startTimer(t)} aria-label="הפעל שעון משימה"><span className="tmr">▶ {fmtHMS(sec)}</span></button>;
+  };
 
   const activeEmps = emps?.filter(e => e.active) ?? [];
   const run = async (fn: () => Promise<unknown>, ok?: string) => {
@@ -121,6 +156,10 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
                   {dueTag(t)}
                 </div>
                 <div className="row">
+                  {timerCtl(t)}
+                  {t.myAutoStopAt && t.myRunningSince && <span className="muted">ייעצר אוטומטית</span>}
+                </div>
+                <div className="row">
                   <span>
                     <button className="btn sm gh" disabled={st === 'DONE'} onClick={() => move(t, 1)} aria-label="העבר לשלב הבא">→</button>{' '}
                     <button className="btn sm gh" disabled={st === 'TODO'} onClick={() => move(t, -1)} aria-label="העבר לשלב הקודם">←</button>
@@ -133,6 +172,7 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
           </div>
         ))}
       </div>
+      {startFor && <StartTimerDialog running={startFor.running} title={startFor.task.title} onConfirm={confirmStart} onCancel={() => setStartFor(null)} />}
     </>
   );
 }

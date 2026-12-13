@@ -89,6 +89,11 @@ CREATE INDEX IF NOT EXISTS idx_shifts_emp ON shifts(employee_id, start_at);
 CREATE TABLE IF NOT EXISTS breaks(
   id TEXT PRIMARY KEY, shift_id TEXT NOT NULL REFERENCES shifts(id), start_at TEXT NOT NULL, end_at TEXT);
 CREATE TABLE IF NOT EXISTS tasks(${TASKS_COLUMNS});
+CREATE TABLE IF NOT EXISTS task_time_entries(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, employee_id TEXT NOT NULL REFERENCES employees(id),
+  start_at TEXT NOT NULL, end_at TEXT, auto_stop_at TEXT, auto_closed INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_tte_task ON task_time_entries(task_id);
+CREATE INDEX IF NOT EXISTS idx_tte_open ON task_time_entries(employee_id, end_at);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, type TEXT NOT NULL, from_date TEXT NOT NULL, to_date TEXT NOT NULL,
   payload TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by_id TEXT, decided_at TEXT, created_at TEXT NOT NULL);

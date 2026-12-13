@@ -62,6 +62,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 
   useSocketEvent('task:pinned', useCallback((t: any) => { notify(t.open ? `🔥 משימה פתוחה הוקפצה: ${t.title}` : `🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
   useSocketEvent('request:decided', useCallback((r: any) => { notify(r.status === 'APPROVED' ? 'הבקשה שלך אושרה ✔' : 'הבקשה שלך נדחתה', r.status !== 'APPROVED'); bump(); }, [notify, bump]));
+  useSocketEvent('task-timer:stopped', useCallback((p: any) => { notify(p.message); bump(); }, [notify, bump]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
   const View = { clock: Clock, me: Dashboard, tasks: Tasks, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number }>;

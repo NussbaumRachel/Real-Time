@@ -11,6 +11,7 @@ import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf }
 import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
 import { dayInfo } from './services/calendar';
+import { applyStopDecisions, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
 export interface AppConfig {
@@ -179,6 +180,7 @@ export function createApp(cfg: AppConfig) {
     const weekSec = [...shiftsByDay(employeeId, wk, addDays(wk, 6), now).values()].reduce((a, b) => a + b, 0);
     return {
       state: stateOf(db, employeeId), shiftStartedAt: sh?.start_at ?? null, serverNow: now.toISOString(),
+      taskTimers: runningTimers(db, employeeId, now), // לשאלה "מה לעשות עם שעוני המשימות" ביציאה להפסקה או בסיום יום
       todayNetSec: net, todayBreakSec: brk, weekNetSec: weekSec, weeklyTargetSec: set.weeklyTargetHours * 3600,
       todayShifts: todayShifts.map(s => ({
         id: s.id, startAt: s.start_at, endAt: s.end_at, needsFix: !!s.needs_fix,
@@ -305,8 +307,14 @@ export function createApp(cfg: AppConfig) {
     };
   }
   const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
+  /** משימות עם זמן מצטבר ומצב השעון של המשתמש המחובר */
+  const withTime = (rows: Row[], userId: string) => {
+    const sum = taskTimeSummary(db, rows.map(r => r.id), userId);
+    return rows.map(r => ({ ...taskOut(r), ...sum.get(r.id)! }));
+  };
+  const taskFor = (id: string, res: Response) => withTime([getTask(id)!], me(res).id)[0];
   /** עדכון לכל הצוות: משימה נפתחה, נלקחה או הוחזרה ללוח */
-  const emitTask = (event: 'task:open' | 'task:claimed', out: ReturnType<typeof taskOut>) => cfg.io?.to('all').emit(event, out);
+  const emitTask = (event: 'task:open' | 'task:claimed', out: unknown) => cfg.io?.to('all').emit(event, out);
 
   const taskBody = z.object({
     title: z.string().trim().min(1, 'חסרה כותרת').max(200),
@@ -324,7 +332,7 @@ export function createApp(cfg: AppConfig) {
       me(res).role === 'MANAGER'
         ? db.all(`${TASK_SELECT} ${q.assigneeId ? 'WHERE t.assignee_id=?' : ''} ${ORDER}`, q.assigneeId ? [q.assigneeId] : [])
         : db.all(`${TASK_SELECT} WHERE t.assignee_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE') ${ORDER}`, [me(res).id]);
-    res.json(rows.map(taskOut));
+    res.json(withTime(rows, me(res).id));
   });
   api.post('/tasks', (req, res) => {
     const b = taskBody.parse(req.body);
@@ -336,7 +344,7 @@ export function createApp(cfg: AppConfig) {
     db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at) VALUES(?,?,?,?,?,?,?,?,?,?)', [
       id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
     ]);
-    const out = taskOut(getTask(id)!);
+    const out = taskFor(id, res);
     if (out.open) emitTask('task:open', out);
     res.status(201).json(out);
   });
@@ -349,11 +357,13 @@ export function createApp(cfg: AppConfig) {
     if (assignee && assignee !== t.assignee_id && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee]))
       throw new HttpError(400, 'העובד לא נמצא.');
     const claimedAt = assignee === t.assignee_id ? t.claimed_at : assignee ? new Date().toISOString() : null;
+    // משימה שהושלמה או עברה לאחראי אחר: השעונים שרצים עליה נעצרים
+    if ((b.status === 'DONE' && t.status !== 'DONE') || assignee !== t.assignee_id) stopAllOnTask(db, t.id);
     db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=? WHERE id=?', [
       b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
       b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, t.id,
     ]);
-    const out = taskOut(getTask(t.id)!);
+    const out = taskFor(t.id, res);
     if (assignee !== t.assignee_id) {
       audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
       emitTask(assignee ? 'task:claimed' : 'task:open', out);
@@ -373,7 +383,7 @@ export function createApp(cfg: AppConfig) {
       throw new HttpError(409, owner ? `המשימה כבר נלקחה על ידי ${owner.name}.` : 'המשימה כבר נלקחה.');
     }
     audit(me(res).id, 'task', t.id, 'claim', { assigneeId: null }, { assigneeId: me(res).id });
-    const out = taskOut(getTask(t.id)!);
+    const out = taskFor(t.id, res);
     emitTask('task:claimed', out);
     res.json(out);
   });
@@ -383,9 +393,10 @@ export function createApp(cfg: AppConfig) {
     if (!t.assignee_id) throw new HttpError(409, 'המשימה כבר פתוחה לכולם.');
     if (t.status === 'DONE') throw new HttpError(409, 'אי אפשר להחזיר ללוח משימה שהושלמה.');
     // משימה שחוזרת ללוח מתחילה מחדש ב"לביצוע"
+    stopAllOnTask(db, t.id);
     db.run(`UPDATE tasks SET assignee_id=NULL, claimed_at=NULL, status='TODO' WHERE id=?`, [t.id]);
     audit(me(res).id, 'task', t.id, 'release', { assigneeId: t.assignee_id, status: t.status }, { assigneeId: null, status: 'TODO' });
-    const out = taskOut(getTask(t.id)!);
+    const out = taskFor(t.id, res);
     emitTask('task:open', out);
     res.json(out);
   });
@@ -394,10 +405,38 @@ export function createApp(cfg: AppConfig) {
     if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
     const pinned = z.object({ pinned: z.boolean().default(true) }).parse(req.body ?? {}).pinned;
     db.run('UPDATE tasks SET pinned=? WHERE id=?', [pinned ? 1 : 0, t.id]);
-    const out = taskOut(getTask(t.id)!);
+    const out = taskFor(t.id, res);
     // משימה פתוחה שהוקפצה: כל הצוות מקבל התראה
     if (pinned) cfg.io?.to(t.assignee_id ? `user:${t.assignee_id}` : 'all').emit('task:pinned', out);
     res.json(out);
+  });
+
+  // ---------- שעוני משימות ----------
+  api.get('/task-timers', (_req, res) => res.json({ running: runningTimers(db, me(res).id) }));
+  api.post('/tasks/:id/timer/start', (req, res) => {
+    // pause: שעונים רצים שהמשתמש בחר להשהות. שעונים שלא ברשימה ממשיכים לרוץ במקביל.
+    const { pause } = z.object({ pause: z.array(z.string()).max(50).default([]) }).parse(req.body ?? {});
+    startTimer(db, me(res).id, String(req.params.id), pause);
+    res.json({ running: runningTimers(db, me(res).id), task: taskFor(String(req.params.id), res) });
+  });
+  api.post('/tasks/:id/timer/stop', (req, res) => {
+    if (!stopTimer(db, me(res).id, String(req.params.id))) throw new HttpError(409, 'השעון של המשימה הזו לא רץ.');
+    res.json({ running: runningTimers(db, me(res).id), task: taskFor(String(req.params.id), res) });
+  });
+  api.post('/task-timers/decide', (req, res) => {
+    // ביציאה להפסקה או בסיום יום: לכל שעון רץ - לעצור עכשיו, לעצור בעוד X דקות, או להשאיר לרוץ
+    const { items } = z
+      .object({
+        items: z.array(z.object({
+          taskId: z.string(),
+          action: z.enum(['now', 'later', 'keep']),
+          minutes: z.number().int().min(1, 'יש לבחור לפחות דקה אחת').max(24 * 60).optional(),
+        })).max(50),
+      })
+      .parse(req.body);
+    if (items.some(i => i.action === 'later' && !i.minutes)) throw new HttpError(400, 'יש לבחור בעוד כמה דקות לעצור.');
+    applyStopDecisions(db, me(res).id, items);
+    res.json({ running: runningTimers(db, me(res).id) });
   });
 
   // ---------- בקשות ----------
@@ -633,7 +672,7 @@ export function createApp(cfg: AppConfig) {
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ZodError) return void res.status(400).json({ error: err.issues[0]?.message ?? 'קלט לא תקין', issues: err.issues });
-    if (err instanceof HttpError || err instanceof ClockError) return void res.status(err.status).json({ error: err.message });
+    if (err instanceof HttpError || err instanceof ClockError || err instanceof TimerError) return void res.status(err.status).json({ error: err.message });
     console.error('שגיאה לא צפויה:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'אירעה שגיאה בשרת.' });
   });

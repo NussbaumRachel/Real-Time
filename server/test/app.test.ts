@@ -271,7 +271,7 @@ describe('דוחות, שכר ומשימות', () => {
     const x = await m.get('/api/payroll?month=2026-11&format=xlsx').expect(200);
     expect(x.headers['content-type']).toMatch(/spreadsheetml/);
     await m.get('/api/reports/export?from=2026-11-01&to=2026-11-30&format=pdf').expect(501);
-  });
+  }, 20_000); // טעינה ראשונה של exceljs איטית לפעמים
   it('משימה מוקפצת מופיעה ראשונה, ומשימה באיחור מסומנת', async () => {
     const { login, empId } = ctx;
     const m = await login('m@test.com');
@@ -405,5 +405,105 @@ describe('משימות פתוחות לכולם', () => {
     expect(db.get('SELECT title, assignee_id FROM tasks WHERE id=?', ['t1'])).toEqual({ title: 'ישנה', assignee_id: 'u1' });
     db.run(`INSERT INTO tasks(id,title,created_by_id,created_at) VALUES('t2','פתוחה','u1','2026-01-02')`); // בלי אחראי
     expect(db.get('SELECT assignee_id FROM tasks WHERE id=?', ['t2'])!.assignee_id).toBeNull();
+  });
+});
+
+describe('שעוני משימות', () => {
+  async function myTask(title = 'משימה') {
+    const s = await setup();
+    const a = await s.login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title }).expect(201)).body;
+    return { ...s, a, t };
+  }
+  const H = (iso: string, h: number) => new Date(Date.parse(iso) + h * 3600_000);
+
+  it('הפעלה ועצירה: הזמן נצבר, והמשימה עוברת ל"בתהליך"', async () => {
+    const { a, t, db, empId } = await myTask();
+    const r = (await a.post(`/api/tasks/${t.id}/timer/start`).send({}).expect(200)).body;
+    expect(r.running.map((x: any) => x.taskId)).toEqual([t.id]);
+    expect(r.task.status).toBe('DOING');
+    expect(r.task.myRunningSince).toBeTruthy();
+    // מזיזים את ההתחלה שעה אחורה כדי לבדוק את החישוב
+    db.run('UPDATE task_time_entries SET start_at=? WHERE employee_id=?', [new Date(Date.now() - 3600_000).toISOString(), empId]);
+    const stopped = (await a.post(`/api/tasks/${t.id}/timer/stop`).send({}).expect(200)).body;
+    expect(stopped.running).toEqual([]);
+    expect(stopped.task.trackedSec).toBeGreaterThanOrEqual(3599);
+    await a.post(`/api/tasks/${t.id}/timer/stop`).send({}).expect(409);
+  });
+
+  it('מעבר למשימה אחרת: אפשר להשהות את הקודמת או להמשיך במקביל', async () => {
+    const { a, t } = await myTask('ראשונה');
+    const t2 = (await a.post('/api/tasks').send({ title: 'שנייה' }).expect(201)).body;
+    const t3 = (await a.post('/api/tasks').send({ title: 'שלישית' }).expect(201)).body;
+    await a.post(`/api/tasks/${t.id}/timer/start`).send({}).expect(200);
+    // במקביל: לא משהים כלום
+    const both = (await a.post(`/api/tasks/${t2.id}/timer/start`).send({ pause: [] }).expect(200)).body;
+    expect(both.running.map((x: any) => x.taskId).sort()).toEqual([t.id, t2.id].sort());
+    // משהים רק את הראשונה
+    const r = (await a.post(`/api/tasks/${t3.id}/timer/start`).send({ pause: [t.id] }).expect(200)).body;
+    expect(r.running.map((x: any) => x.taskId).sort()).toEqual([t2.id, t3.id].sort());
+    await a.post(`/api/tasks/${t2.id}/timer/start`).send({}).expect(409); // כבר רץ
+  });
+
+  it('אי אפשר להפעיל שעון על משימה פתוחה או של עובד אחר', async () => {
+    const { login, managerId } = await setup();
+    const m = await login('m@test.com');
+    const mine = (await m.post('/api/tasks').send({ title: 'של המנהל', assigneeId: managerId }).expect(201)).body;
+    const open = (await m.post('/api/tasks').send({ title: 'פתוחה', open: true }).expect(201)).body;
+    const a = await login('e@test.com');
+    const r = await a.post(`/api/tasks/${open.id}/timer/start`).send({}).expect(409);
+    expect(r.body.error).toMatch(/לקחת/);
+    await a.post(`/api/tasks/${mine.id}/timer/start`).send({}).expect(409);
+  });
+
+  it('יציאה להפסקה מחזירה את השעונים הרצים, ואפשר להחליט לכל אחד', async () => {
+    const { a, t } = await myTask('ראשונה');
+    const t2 = (await a.post('/api/tasks').send({ title: 'שנייה' }).expect(201)).body;
+    const t3 = (await a.post('/api/tasks').send({ title: 'שלישית' }).expect(201)).body;
+    await a.post('/api/clock/in').expect(200);
+    for (const x of [t, t2, t3]) await a.post(`/api/tasks/${x.id}/timer/start`).send({}).expect(200);
+    const clock = (await a.post('/api/clock/break').expect(200)).body;
+    expect(clock.taskTimers).toHaveLength(3);
+    await a.post('/api/task-timers/decide').send({ items: [{ taskId: t.id, action: 'later' }] }).expect(400); // חסרות דקות
+    const r = (await a.post('/api/task-timers/decide').send({
+      items: [{ taskId: t.id, action: 'now' }, { taskId: t2.id, action: 'later', minutes: 30 }, { taskId: t3.id, action: 'keep' }],
+    }).expect(200)).body;
+    expect(r.running.map((x: any) => x.taskId).sort()).toEqual([t2.id, t3.id].sort());
+    expect(r.running.find((x: any) => x.taskId === t2.id).autoStopAt).toBeTruthy();
+    expect(r.running.find((x: any) => x.taskId === t3.id).autoStopAt).toBeNull();
+  });
+
+  it('עצירה מתוזמנת נסגרת בזמן שנקבע, לא מאוחר יותר', async () => {
+    const { db, empId, t } = await myTask();
+    const { startTimer, applyStopDecisions, closeDue, runningTimers } = await import('../src/services/taskTimer');
+    const t0 = new Date('2026-12-07T08:00:00Z');
+    startTimer(db, empId, t.id, [], t0);
+    applyStopDecisions(db, empId, [{ taskId: t.id, action: 'later', minutes: 30 }], t0);
+    expect(runningTimers(db, empId, H(t0.toISOString(), 0.25))).toHaveLength(1);
+    // השעון לא רץ אחרי זמן העצירה גם לפני שהמשימה המתוזמנת סגרה אותו
+    expect(runningTimers(db, empId, H(t0.toISOString(), 1))).toHaveLength(0);
+    expect(closeDue(db, H(t0.toISOString(), 1))).toHaveLength(1);
+    expect(db.get('SELECT end_at FROM task_time_entries')!.end_at).toBe('2026-12-07T08:30:00.000Z');
+  });
+
+  it('שעון שנשכח פתוח נסגר אחרי מקסימום השעות ומסומן', async () => {
+    const { db, empId, t } = await myTask();
+    const { startTimer, autoCloseStaleTimers } = await import('../src/services/taskTimer');
+    const t0 = new Date('2026-12-07T08:00:00Z');
+    startTimer(db, empId, t.id, [], t0);
+    expect(autoCloseStaleTimers(db, 14, H(t0.toISOString(), 10))).toHaveLength(0);
+    expect(autoCloseStaleTimers(db, 14, H(t0.toISOString(), 20))).toHaveLength(1);
+    expect(db.get('SELECT end_at, auto_closed FROM task_time_entries')).toEqual({ end_at: '2026-12-07T22:00:00.000Z', auto_closed: 1 });
+  });
+
+  it('השלמת משימה או החזרה ללוח עוצרות את השעון שלה', async () => {
+    const { a, t } = await myTask('ראשונה');
+    const t2 = (await a.post('/api/tasks').send({ title: 'שנייה', open: true }).expect(201)).body;
+    await a.post(`/api/tasks/${t2.id}/claim`).expect(200);
+    await a.post(`/api/tasks/${t.id}/timer/start`).send({}).expect(200);
+    await a.post(`/api/tasks/${t2.id}/timer/start`).send({}).expect(200);
+    await a.patch(`/api/tasks/${t.id}`).send({ status: 'DONE' }).expect(200);
+    await a.post(`/api/tasks/${t2.id}/release`).expect(200);
+    expect((await a.get('/api/task-timers').expect(200)).body.running).toEqual([]);
   });
 });

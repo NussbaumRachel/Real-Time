@@ -10,6 +10,7 @@ import { AppConfig, createApp } from './app';
 import { seedIfEmpty } from './seed';
 import { autoCloseStale } from './services/clock';
 import { getSettings } from './services/settings';
+import { autoCloseStaleTimers, closeDue } from './services/taskTimer';
 
 async function main() {
   const dataDir = process.env.DATA_DIR ?? path.join(import.meta.dirname, '..', 'data');
@@ -53,6 +54,15 @@ async function main() {
       io.to(`user:${id}`).emit('shift:autoclosed', { message: 'המשמרת שלך נסגרה אוטומטית. יש להגיש בקשת תיקון דיווח.' });
       io.to('team').emit('presence:update', { employeeId: id, state: 'OFF', at: new Date().toISOString() });
     }
+  });
+
+  // שעוני משימות: עצירה מתוזמנת ("לעצור בעוד X דקות"), ושעון שנשכח פתוח נסגר אחרי מקסימום השעות של משמרת. בדיקה כל דקה.
+  cron.schedule('* * * * *', () => {
+    const due = closeDue(db);
+    const stale = autoCloseStaleTimers(db, getSettings(db).maxOpenShiftHours);
+    for (const e of due) io.to(`user:${e.employee_id}`).emit('task-timer:stopped', { taskId: e.task_id, message: 'שעון משימה נעצר כמתוכנן.' });
+    for (const e of stale)
+      io.to(`user:${e.employee_id}`).emit('task-timer:stopped', { taskId: e.task_id, message: 'שעון משימה שנשכח פתוח נסגר אוטומטית.' });
   });
 
   const port = Number(process.env.PORT ?? 3000);

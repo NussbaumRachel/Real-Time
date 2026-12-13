@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { fmtHMS, timeOf, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
+import { RunningTimer, StopTimersDialog } from './TaskTimers';
 
 const LABEL: Record<string, string> = { OFF: 'לא במשמרת', WORKING: 'בעבודה', ON_BREAK: 'בהפסקה' };
 
@@ -11,6 +12,7 @@ export default function Clock({ stamp }: { stamp: number }) {
   const [, tick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [home, setHome] = useState(false);
+  const [askTimers, setAskTimers] = useState<{ running: RunningTimer[]; reason: string } | null>(null);
   const fetchedAt = useRef(Date.now());
   useEffect(() => { fetchedAt.current = Date.now(); }, [s]);
   useEffect(() => { const i = setInterval(() => tick(x => x + 1), 1000); return () => clearInterval(i); }, []);
@@ -18,7 +20,13 @@ export default function Clock({ stamp }: { stamp: number }) {
 
   const act = async (action: string) => {
     setBusy(true);
-    try { setData(await api(`/clock/${action}`, { body: action === 'in' ? { location: home ? 'HOME' : 'OFFICE' } : {} })); }
+    try {
+      const next = await api(`/clock/${action}`, { body: action === 'in' ? { location: home ? 'HOME' : 'OFFICE' } : {} });
+      setData(next);
+      // יציאה להפסקה או סיום יום כששעוני משימות רצים: שואלים מה לעשות איתם
+      if ((action === 'break' || action === 'out') && next.taskTimers?.length)
+        setAskTimers({ running: next.taskTimers, reason: action === 'break' ? 'יצאת להפסקה' : 'סיימת את היום' });
+    }
     catch (e: any) { notify(e.message, true); reload(); }
     finally { setBusy(false); }
   };
@@ -85,6 +93,7 @@ export default function Clock({ stamp }: { stamp: number }) {
         <h3><span>יעד שבועי</span><span>{(weekSec / 3600).toFixed(1)} / {s.weeklyTargetSec / 3600} שעות</span></h3>
         <div className="bar" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: pct + '%' }} /></div>
       </div>
+      {askTimers && <StopTimersDialog running={askTimers.running} reason={askTimers.reason} onDone={() => { setAskTimers(null); reload(); }} />}
       {s.todayShifts.some((x: any) => x.needsFix) && <p className="err-msg">משמרת קודמת נסגרה אוטומטית. יש להגיש בקשת תיקון דיווח בלשונית "בקשות".</p>}
     </>
   );
