@@ -35,6 +35,7 @@ class HttpError extends Error {
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקין');
 const monthStr = z.string().regex(/^\d{4}-\d{2}$/, 'חודש לא תקין');
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינה');
+const SPEC_MAX = 100_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
 const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title FROM tasks t
@@ -54,7 +55,8 @@ export function createApp(cfg: AppConfig) {
   app.disable('x-powered-by');
   // מאחורי הפרוקסי של Render (ושירותים דומים) כדי ש-req.ip ו-rate-limit יזהו כל משתמש בנפרד
   if (cfg.production) app.set('trust proxy', 1);
-  app.use(express.json({ limit: '100kb' }));
+  // 400kb: אפיון פרויקט של עד 100,000 תווים בעברית (2 בתים לתו)
+  app.use(express.json({ limit: '400kb' }));
   app.use(cookieParser());
 
   const audit = (actor: string, entity: string, entityId: string, action: string, before?: unknown, after?: unknown) =>
@@ -427,7 +429,7 @@ export function createApp(cfg: AppConfig) {
   const projectOut = (p: Row) => ({ id: p.id, name: p.name, spec: p.spec, active: !!p.active, updatedAt: p.updated_at });
   const projectBody = z.object({
     name: z.string().trim().min(1, 'חסר שם לפרויקט').max(120),
-    spec: z.string().max(40_000, 'האפיון ארוך מדי (עד 40,000 תווים)').default(''),
+    spec: z.string().max(SPEC_MAX, 'האפיון ארוך מדי (עד 100,000 תווים)').default(''),
     active: z.boolean().optional(),
   });
   api.get('/projects', (_req, res) => {
