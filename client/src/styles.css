@@ -349,3 +349,5 @@ input.num{width:90px}
 .tl-head,.tl-foot{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
 .tl-bar{height:8px;border-radius:99px;background:var(--p3);margin:6px 0 4px;overflow:hidden}
 .tl-bar i{display:block;height:100%;background:var(--a);border-radius:inherit}
+
+.learned{background:var(--a-c);color:var(--a-d);border-radius:var(--rad-md,12px);padding:8px 12px;margin:10px 0 0;font-size:13px}

@@ -14,6 +14,7 @@ import { dayInfo } from './services/calendar';
 import { Splitter, SplitError } from './services/aiSplit';
 import { AssigneeSuggester, Candidate } from './services/aiAssign';
 import { taskTimeReport, TaskTimeRow } from './services/taskReport';
+import { calibrate, doneTasks, historyFor } from './services/taskHistory';
 import { applyStopDecisions, entrySeconds, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
@@ -562,8 +563,14 @@ export function createApp(cfg: AppConfig) {
     if (!cfg.splitter) throw new HttpError(503, 'פירוק בעזרת AI עדיין לא הוגדר בשרת (חסר ANTHROPIC_API_KEY).');
     // שומרים את הפרויקט על המשימה, כדי שבפעם הבאה לא יצטרכו לבחור שוב
     if (t.project_id !== pid) db.run('UPDATE tasks SET project_id=? WHERE id=?', [pid, t.id]);
-    const subtasks = await cfg.splitter({ projectName: project.name, spec: project.spec, title: t.title, description: t.description });
-    res.json({ projectId: pid, subtasks });
+    // לומדים מהעבר: משימות שהושלמו וכמה זמן לקחו בפועל, וכמה הצוות חורג בדרך כלל מההערכות
+    const done = doneTasks(db);
+    const calibration = calibrate(done);
+    const subtasks = await cfg.splitter({
+      projectName: project.name, spec: project.spec, title: t.title, description: t.description,
+      history: historyFor(done, pid), calibration,
+    });
+    res.json({ projectId: pid, subtasks, learnedFrom: done.length, calibration });
   });
   /** מנהל: ה-AI מציע מי מתאים לקחת משימה, לפי ניסיון במשימות דומות, תפקיד ועומס נוכחי. לא משנה כלום בעצמו. */
   api.post('/tasks/:id/suggest-assignee', manager, splitLimiter, async (req, res) => {
@@ -592,16 +599,24 @@ export function createApp(cfg: AppConfig) {
       const tracked = db
         .all('SELECT * FROM task_time_entries WHERE employee_id=? AND start_at>=?', [e.id, since])
         .reduce((s, x) => s + entrySeconds(x, now), 0);
+      // משימות שסיים, עם הזמן שלקחו לו בפועל. משימות שלא נמדדו מופיעות בלי זמן.
+      const measured = doneTasks(db, { assigneeId: e.id }, now);
       const recent = db.all(
-        `SELECT t.title, p.name project FROM tasks t LEFT JOIN projects p ON p.id=t.project_id
+        `SELECT t.id, t.title, p.name project FROM tasks t LEFT JOIN projects p ON p.id=t.project_id
          WHERE t.assignee_id=? AND t.status='DONE' ORDER BY COALESCE(t.claimed_at,t.created_at) DESC LIMIT 12`, [e.id]);
+      const timed = new Map(measured.map(m => [m.id, m]));
       const away = !!db.get(
         `SELECT 1 x FROM requests WHERE employee_id=? AND status='APPROVED' AND type IN ('VACATION','SICK') AND from_date<=? AND to_date>=?`,
         [e.id, today, today]);
       return {
         id: e.id, name: e.name, jobTitle: e.job_title ?? null, openTasks: open.n, openEstimateMin: open.m,
         trackedHours30d: Math.round((tracked / 3600) * 10) / 10,
-        recentDone: recent.map(r => (r.project ? `${r.title} [${r.project}]` : r.title)), away,
+        recentDone: recent.map(r => {
+          const m = timed.get(r.id);
+          const base = r.project ? `${r.title} [${r.project}]` : r.title;
+          return m ? `${base} — ${m.actualMin} דק׳ בפועל${m.estimateMin ? ` (הוערך ${m.estimateMin})` : ''}` : base;
+        }),
+        pace: calibrate(measured), away,
       };
     });
   };

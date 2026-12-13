@@ -548,7 +548,7 @@ describe('פרויקטים ופירוק משימות בעזרת AI', () => {
     const t = (await a.post('/api/tasks').send({ title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות' }).expect(201)).body;
     const r = (await a.post(`/api/tasks/${t.id}/split/suggest`).send({ projectId: project.id }).expect(200)).body;
     expect(r.subtasks).toHaveLength(2);
-    expect(fake.calls[0]).toEqual({ projectName: 'גמ"ח כלים', spec: SPEC, title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות' });
+    expect(fake.calls[0]).toMatchObject({ projectName: 'גמ"ח כלים', spec: SPEC, title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות', history: [], calibration: null });
     expect(db.get('SELECT COUNT(*) n FROM tasks')!.n).toBe(1);
     // הפרויקט נשמר על המשימה, ובפעם הבאה אין צורך לבחור שוב
     expect(db.get('SELECT project_id FROM tasks WHERE id=?', [t.id])!.project_id).toBe(project.id);
@@ -783,7 +783,7 @@ describe('הצעת עובד מתאים בעזרת AI', () => {
     const reply = (best: string, alts: string[]) => ({
       messages: { parse: async () => ({ stop_reason: 'end_turn', parsed_output: { best: { ref: best, reason: ' ניסיון ' }, alternatives: alts.map(r => ({ ref: r, reason: 'r' })) } }) },
     }) as any;
-    const candidates = ['a', 'b', 'c'].map(id => ({ id, name: id, jobTitle: null, openTasks: 0, openEstimateMin: 0, trackedHours30d: 0, recentDone: [], away: false }));
+    const candidates = ['a', 'b', 'c'].map(id => ({ id, name: id, jobTitle: null, openTasks: 0, openEstimateMin: 0, trackedHours30d: 0, recentDone: [], pace: null, away: false }));
     const task = { title: 't', description: null, projectName: null, estimateMin: null };
     const out = await createClaudeAssigneeSuggester(reply('E2', ['E2', 'E9', 'E3', 'E1']))({ task, candidates });
     expect(out).toEqual({ best: { employeeId: 'b', reason: 'ניסיון' }, alternatives: [{ employeeId: 'c', reason: 'r' }, { employeeId: 'a', reason: 'r' }] });
@@ -844,5 +844,67 @@ describe('דוח זמן על משימות', () => {
   it('טווח הפוך נדחה', async () => {
     const { m } = await withEntries();
     await m.get('/api/reports/task-time?from=2026-12-07&to=2026-12-06').expect(400);
+  });
+});
+
+describe('לימוד מהזמנים בפועל', () => {
+  /** משימה שהושלמה עם הערכה וזמן שנמדד */
+  async function finished(s: Awaited<ReturnType<typeof setup>>, a: any, title: string, estimateMin: number | null, actualMin: number, projectId?: string) {
+    const t = (await a.post('/api/tasks').send({ title, estimateMin, projectId }).expect(201)).body;
+    const start = new Date('2026-12-01T08:00:00Z');
+    s.db.run('INSERT INTO task_time_entries(id,task_id,employee_id,start_at,end_at) VALUES(?,?,?,?,?)',
+      [newId(), t.id, s.empId, start.toISOString(), new Date(start.getTime() + actualMin * 60_000).toISOString()]);
+    await a.patch(`/api/tasks/${t.id}`).send({ status: 'DONE' }).expect(200);
+    return t;
+  }
+
+  it('חציון היחס בין בפועל להערכה, בלי משימות שלא נמדדו', async () => {
+    const { calibrate } = await import('../src/services/taskHistory');
+    const t = (estimateMin: number | null, actualMin: number) => ({ id: 'x', title: 'x', projectId: null, projectName: null, assigneeId: null, assigneeName: null, estimateMin, actualMin });
+    expect(calibrate([])).toBeNull();
+    expect(calibrate([t(null, 50)])).toBeNull();
+    expect(calibrate([t(60, 90), t(60, 60), t(60, 120)])).toEqual({ samples: 3, medianRatio: 1.5 });
+    expect(calibrate([t(10, 10_000)])).toEqual({ samples: 1, medianRatio: 10 }); // חריג נחתך
+  });
+
+  it('הפירוק מקבל היסטוריה (קודם מאותו פרויקט) וכיול, ומחזיר כמה משימות למד', async () => {
+    let got: SplitInput | undefined;
+    const s = await setup({ splitter: async i => { got = i; return []; } });
+    const m = await s.login('m@test.com');
+    const a = await s.login('e@test.com');
+    const p = (await m.post('/api/projects').send({ name: 'גמ"ח', spec: 'אפיון' }).expect(201)).body;
+    await finished(s, a, 'משימה כללית', 60, 120);
+    await finished(s, a, 'מסך הזמנות', 60, 90, p.id);
+    await finished(s, a, 'לא נמדדה כמעט', 60, 2, p.id); // פחות מ-5 דקות: לא נלמדת
+    const t = (await a.post('/api/tasks').send({ title: 'מסך החזרות', projectId: p.id }).expect(201)).body;
+    const r = (await a.post(`/api/tasks/${t.id}/split/suggest`).send({}).expect(200)).body;
+    expect(r.learnedFrom).toBe(2);
+    expect(r.calibration).toEqual({ samples: 2, medianRatio: 1.75 });
+    expect(got!.history!.map(h => [h.title, h.actualMin])).toEqual([['מסך הזמנות', 90], ['משימה כללית', 120]]);
+  });
+
+  it('ההיסטוריה נשלחת ל-Claude בהודעה, לא בחלק שנשמר במטמון', async () => {
+    let sent: any;
+    const client = { messages: { parse: async (p: any) => { sent = p; return { stop_reason: 'end_turn', parsed_output: { subtasks: [] } }; } } } as any;
+    const history = [{ id: '1', title: 'מסך הזמנות', projectId: null, projectName: 'גמ"ח', assigneeId: null, assigneeName: 'דוד', estimateMin: 60, actualMin: 95 }];
+    await createClaudeSplitter(client)({ projectName: 'פ', spec: 'אפיון', title: 'מ', description: null, history, calibration: { samples: 4, medianRatio: 1.4 } });
+    const user = sent.messages[0].content as string;
+    expect(user).toContain('מסך הזמנות [גמ"ח]: לקח 95 דק׳ בפועל (הוערך 60 דק׳) · דוד');
+    expect(user).toContain('פי 1.4');
+    expect(JSON.stringify(sent.system)).not.toContain('מסך הזמנות');
+  });
+
+  it('הצעת עובד מקבלת את הקצב של כל עובד ואת הזמנים בפועל', async () => {
+    let got: AssignInput | undefined;
+    const s = await setup({ assigner: async i => { got = i; return { best: { employeeId: i.candidates[0].id, reason: 'r' }, alternatives: [] }; } });
+    const m = await s.login('m@test.com');
+    const a = await s.login('e@test.com');
+    await finished(s, a, 'מסך הזמנות', 60, 30);
+    const t = (await m.post('/api/tasks').send({ title: 'חדשה', open: true }).expect(201)).body;
+    await m.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(200);
+    const david = got!.candidates.find(c => c.id === s.empId)!;
+    expect(david.pace).toEqual({ samples: 1, medianRatio: 0.5 });
+    expect(david.recentDone).toEqual(['מסך הזמנות — 30 דק׳ בפועל (הוערך 60)']);
+    expect(got!.candidates.find(c => c.id === s.managerId)!.pace).toBeNull();
   });
 });

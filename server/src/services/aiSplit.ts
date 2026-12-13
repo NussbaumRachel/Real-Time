@@ -1,12 +1,17 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
+import { Calibration, describeDone, DoneTask } from './taskHistory';
 
 export interface SplitInput {
   projectName: string;
   spec: string;
   title: string;
   description: string | null;
+  /** משימות שהושלמו, עם הזמן שלקחו בפועל (קודם מאותו פרויקט) */
+  history?: DoneTask[];
+  /** כמה פעמים ההערכה לקחו המשימות בפועל, בחציון */
+  calibration?: Calibration | null;
 }
 export interface SubtaskSuggestion {
   title: string;
@@ -47,6 +52,8 @@ const INSTRUCTIONS = `אתה מנהל פרויקטים טכני בצוות פי�
 - סדר את תתי־המשימות לפי סדר הביצוע ההגיוני, ותן עדיפות גבוהה למה שחוסם משימות אחרות.
 - בדרך כלל 3 עד 8 תתי־משימות. אם המשימה כבר קטנה, החזר מעט תתי־משימות.
 - לכל תת־משימה תן הערכה מציאותית של זמן עבודה נטו בדקות, כולל בדיקה. עדיף להעריך מעט יותר מאשר מעט פחות.
+- אם מצורפת היסטוריה של משימות שהושלמו, היא הבסיס החשוב ביותר להערכה: השווה למשימות דומות (בעיקר מאותו פרויקט) והערך לפי הזמן שהן לקחו בפועל, לא לפי מה שהוערך להן.
+- אם מצוין שהצוות לוקח בדרך כלל יותר (או פחות) מההערכות, תקן את ההערכות שלך בהתאם.
 - כתוב הכול בעברית.`;
 
 /** מעגל ל-5 דקות, בין 5 דקות ל-100 שעות */
@@ -55,7 +62,13 @@ const clampPriority = (n: number): 1 | 2 | 3 => (n <= 1 ? 1 : n >= 3 ? 3 : 2);
 
 /** יוצר פונקציית פירוק שקוראת ל-Claude. האפיון נשמר במטמון (prompt caching) כי הוא חוזר בכל פירוק של אותו פרויקט. */
 export function createClaudeSplitter(client: Anthropic = new Anthropic()): Splitter {
-  return async ({ projectName, spec, title, description }) => {
+  return async ({ projectName, spec, title, description, history = [], calibration }) => {
+    // ההיסטוריה משתנה בין בקשות, ולכן היא בהודעת המשתמש ולא בחלק של האפיון שנשמר במטמון
+    const past = history.length
+      ? `\n\n<history>\nמשימות שהושלמו לאחרונה וכמה זמן לקחו בפועל:\n${history.map(h => `- ${describeDone(h)}`).join('\n')}` +
+        (calibration ? `\n\nבחציון, משימות לקחו בפועל פי ${calibration.medianRatio} מההערכה שלהן (לפי ${calibration.samples} משימות).` : '') +
+        '\n</history>'
+      : '';
     try {
       const response = await client.messages.parse({
         model: 'claude-opus-5-5',
@@ -71,7 +84,7 @@ export function createClaudeSplitter(client: Anthropic = new Anthropic()): Split
         messages: [
           {
             role: 'user',
-            content: `פרק את המשימה הבאה לתתי־משימות:\n\n<task>\nכותרת: ${title}\nתיאור: ${description?.trim() || '(אין)'}\n</task>`,
+            content: `פרק את המשימה הבאה לתתי־משימות:\n\n<task>\nכותרת: ${title}\nתיאור: ${description?.trim() || '(אין)'}\n</task>${past}`,
           },
         ],
         output_config: { format: zodOutputFormat(SplitSchema) },

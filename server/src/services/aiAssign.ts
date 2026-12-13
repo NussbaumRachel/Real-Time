@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { SplitError } from './aiSplit';
+import { Calibration } from './taskHistory';
 
 /** מה שה-AI יודע על כל עובד כדי להציע מי מתאים למשימה */
 export interface Candidate {
@@ -14,8 +15,10 @@ export interface Candidate {
   openEstimateMin: number;
   /** שעות שנמדדו על משימות ב-30 הימים האחרונים */
   trackedHours30d: number;
-  /** משימות שסיים לאחרונה (כותרת ופרויקט) */
+  /** משימות שסיים לאחרונה: כותרת, פרויקט, וכמה זמן לקחו בפועל מול ההערכה */
   recentDone: string[];
+  /** הקצב שלו: פי כמה מההערכה לוקחות לו משימות, בחציון (null = אין מספיק נתונים) */
+  pace: Calibration | null;
   /** בחופשה או מחלה היום */
   away: boolean;
 }
@@ -42,6 +45,7 @@ const INSTRUCTIONS = `אתה עוזר למנהל צוות פיתוח תוכנה 
 איך לבחור:
 - העדף עובד שכבר עשה משימות דומות (אותו פרויקט, אותו סוג עבודה) ושהתפקיד שלו מתאים.
 - התחשב בעומס: מי שיש לו הרבה משימות פתוחות או הרבה שעות מוערכות פתוחות מתאים פחות.
+- התחשב בזמנים בפועל: מי שסיים משימות דומות מהר (ביחס להערכה או ביחס לאחרים) מתאים יותר, בעיקר כשהמשימה דחופה או גדולה. ציין בנימוק אם זו הסיבה.
 - אל תבחר עובד שבחופשה או במחלה היום, אלא אם אין שום ברירה אחרת.
 - הנימוק צריך להיות קצר וענייני, ולהזכיר את הסיבה העיקרית (ניסיון דומה, תפקיד, עומס נמוך).
 - השתמש רק במזהים שמופיעים ברשימה. כתוב בעברית.`;
@@ -56,6 +60,7 @@ export function createClaudeAssigneeSuggester(client: Anthropic = new Anthropic(
           `E${i + 1}: ${c.name}${c.jobTitle ? ` (${c.jobTitle})` : ''}${c.away ? ' [בחופשה/מחלה היום]' : ''}`,
           `  משימות פתוחות: ${c.openTasks}${c.openEstimateMin ? `, מוערכות ב-${Math.round(c.openEstimateMin / 6) / 10} שעות` : ''}`,
           `  שעות על משימות ב-30 הימים האחרונים: ${c.trackedHours30d}`,
+          `  קצב: ${c.pace ? `משימות לוקחות לו בדרך כלל פי ${c.pace.medianRatio} מההערכה (לפי ${c.pace.samples} משימות)` : 'אין עדיין מספיק נתונים'}`,
           `  סיים לאחרונה: ${c.recentDone.length ? c.recentDone.join(' | ') : '(אין)'}`,
         ].join('\n'),
       )

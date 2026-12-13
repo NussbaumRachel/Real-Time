@@ -7,6 +7,11 @@ import { Modal } from './TaskTimers';
 const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
 type Target = 'me' | 'open';
 interface Draft { key: number; include: boolean; title: string; description: string; priority: number; target: Target; estimateMin: number | null }
+/** הסבר קצר על היחס בין זמן בפועל להערכה */
+const ratioText = (r: number) =>
+  r >= 1.1 ? `בדרך כלל משימות לוקחות כאן פי ${r.toFixed(1)} מההערכה, וה-AI מתקן לפי זה.`
+  : r <= 0.9 ? `בדרך כלל משימות מסתיימות כאן מהר מההערכה (פי ${r.toFixed(1)}), וה-AI מתקן לפי זה.`
+  : 'ההערכות עד כה היו מדויקות למדי.';
 let keySeq = 0;
 const draft = (s: Partial<Draft> = {}): Draft => ({ key: ++keySeq, include: true, title: '', description: '', priority: 2, target: 'me', estimateMin: null, ...s });
 
@@ -22,12 +27,15 @@ export default function SplitDialog({ task, projects, onClose, onSaved }: {
   const [items, setItems] = useState<Draft[] | null>(null);
   const [busy, setBusy] = useState<'suggest' | 'save' | null>(null);
   const [error, setError] = useState('');
+  // על כמה משימות שהושלמו ה-AI התבסס, וכמה הצוות חורג בדרך כלל מההערכות
+  const [learned, setLearned] = useState<{ count: number; ratio: number | null } | null>(null);
 
   const suggest = async () => {
     setBusy('suggest');
     setError('');
     try {
-      const r = await api<{ subtasks: { title: string; description: string; priority: number; estimateMin: number }[] }>(`/tasks/${task.id}/split/suggest`, { body: { projectId } });
+      const r = await api<{ subtasks: { title: string; description: string; priority: number; estimateMin: number }[]; learnedFrom?: number; calibration?: { medianRatio: number } | null }>(`/tasks/${task.id}/split/suggest`, { body: { projectId } });
+      setLearned({ count: r.learnedFrom ?? 0, ratio: r.calibration?.medianRatio ?? null });
       setItems(r.subtasks.map(s => draft({ title: s.title, description: s.description, priority: s.priority, estimateMin: s.estimateMin ?? null })));
     } catch (e: any) { setError(e.message); }
     finally { setBusy(null); }
@@ -68,6 +76,13 @@ export default function SplitDialog({ task, projects, onClose, onSaved }: {
       )}
       {busy === 'suggest' && <p className="muted" role="status">זה יכול לקחת כחצי דקה.</p>}
       {error && <p className="err-msg" role="alert">{error}</p>}
+      {items && learned && (
+        <p className="learned" role="note">
+          📈 {learned.count
+            ? <>ההערכות מבוססות גם על {learned.count} משימות שהושלמו וכמה זמן הן לקחו בפועל.{learned.ratio !== null && <> {ratioText(learned.ratio)}</>}</>
+            : 'עדיין אין משימות שהושלמו עם זמן מדוד, ולכן ההערכות כלליות. הן ישתפרו ככל שיצטברו נתונים מהשעונים.'}
+        </p>
+      )}
 
       {items && (
         <>
