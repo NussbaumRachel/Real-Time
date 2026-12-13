@@ -1,8 +1,9 @@
-import { FormEvent, useRef, useState } from 'react';
+import { FormEvent, MouseEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { fmtHMS, useLoad, useSocketEvent } from '../util';
 import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
 import SplitDialog from './SplitDialog';
+import TaskPage from './TaskPage';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
@@ -11,8 +12,11 @@ const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
 const OPEN = '__open'; // ערך בבוררים: "פתוחה לכולם"
 const ALL = '__all';
 
-export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
+export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }) {
   const notify = useToast();
+  const [editingId, setEditingId] = useState<string | null>(null); // דף עריכת משימה פתוח
+  // פתיחה ישירה של משימה, למשל מחלונית שאלה שקיבלתי
+  useEffect(() => { if (focusTaskId) { setEditingId(focusTaskId); onFocusHandled?.(); } }, [focusTaskId, onFocusHandled]);
   const isM = me.role === 'MANAGER';
   const fetchedAt = useRef(Date.now()); // מתי הגיעו הנתונים מהשרת, לחישוב שעונים חיים
   const { data: tasks, error, reload } = useLoad<any[]>(() => api<any[]>('/tasks').then(d => { fetchedAt.current = Date.now(); return d; }), [stamp]);
@@ -105,8 +109,13 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
       {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
     </div>
   );
+  // לחיצה על המשימה (לא על כפתור או בורר שבתוכה) פותחת את דף המשימה
+  const openCard = (e: MouseEvent, t: any) => {
+    if (!(e.target as HTMLElement).closest('button,select,input,a')) setEditingId(t.id);
+  };
   const dueTag = (t: any) => t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>;
 
+  if (editingId) return <TaskPage me={me} taskId={editingId} onBack={() => { setEditingId(null); reload(); }} onChanged={reload} />;
   if (error) return <p className="err-msg" role="alert">{error}</p>;
   const open = tasks?.filter(t => t.open && t.status !== 'DONE') ?? [];
   const mine = tasks?.filter(t => !t.open && (who === ALL || t.assigneeId === who)) ?? [];
@@ -143,8 +152,8 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
         {open.length === 0 && <p className="muted">אין כרגע משימות פתוחות.</p>}
         <div className="open-grid">
           {open.map(t => (
-            <div key={t.id} className={'task' + (t.pinned ? ' hot' : '')}>
-              <b>{t.pinned && '🔥 '}{t.title}</b>
+            <div key={t.id} className={'task clickable' + (t.pinned ? ' hot' : '')} onClick={e => openCard(e, t)}>
+              <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.title}</button>
               {meta(t)}
               <div className="row">
                 <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}</span>
@@ -175,8 +184,8 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
           <div className="col" key={st}>
             <h4>{label} ({mine.filter(t => t.status === st).length})</h4>
             {mine.filter(t => t.status === st).map(t => (
-              <div key={t.id} className={'task' + (t.pinned ? ' hot' : '')}>
-                <b>{t.pinned && '🔥 '}{t.title}</b>
+              <div key={t.id} className={'task clickable' + (t.pinned ? ' hot' : '')} onClick={e => openCard(e, t)}>
+                <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.title}</button>
                 {meta(t)}
                 <div className="row">
                   <span>{isM && t.assigneeName && `${t.assigneeName} · `}{PRIO[t.priority]}</span>

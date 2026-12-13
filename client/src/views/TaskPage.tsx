@@ -1,0 +1,191 @@
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../api';
+import { fmtHMS, useLoad, useSocketEvent } from '../util';
+import { useToast } from '../toast';
+import type { Me } from '../App';
+
+const COLS = [['TODO', 'לביצוע'], ['DOING', 'בתהליך'], ['DONE', 'הושלם']] as const;
+const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
+const OPEN = '__open';
+
+export interface TaskComment {
+  id: string; taskId: string; authorId: string; authorName: string; toId: string | null; toName: string | null; body: string; createdAt: string;
+}
+
+const stamp = (iso: string) =>
+  new Date(iso).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' });
+
+/**
+ * דף עריכת משימה: פרטי המשימה (למי שמותר לערוך), וצ'אט פנימי של העובדים על המשימה.
+ * בצ'אט אפשר לכתוב הערה לכולם, או לכוון שאלה לעובד מסוים: הוא יקבל חלונית קופצת עם שם המשימה והשאלה.
+ */
+export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; taskId: string; onBack: () => void; onChanged: () => void }) {
+  const notify = useToast();
+  const isM = me.role === 'MANAGER';
+  const { data: task, error, reload, setData: setTask } = useLoad<any>(() => api(`/tasks/${taskId}`), [taskId]);
+  const { data: comments, setData: setComments, reload: reloadComments } = useLoad<TaskComment[]>(() => api(`/tasks/${taskId}/comments`), [taskId]);
+  const { data: colleagues } = useLoad<{ id: string; name: string }[]>(() => api('/colleagues'), []);
+  const { data: projects } = useLoad<any[]>(() => api('/projects'), []);
+  const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
+
+  const canEdit = !!task && (isM || task.assigneeId === me.id);
+  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // ממלאים את הטופס פעם אחת כשהמשימה נטענת
+  useEffect(() => {
+    if (task && !form) {
+      setForm({
+        title: task.title, description: task.description ?? '', status: task.status, priority: task.priority,
+        dueDate: task.dueDate ?? '', projectId: task.projectId ?? '', assigneeId: task.assigneeId ?? OPEN,
+      });
+    }
+  }, [task, form]);
+  const dirty = !!task && !!form && (
+    form.title !== task.title || form.description !== (task.description ?? '') || form.status !== task.status || form.priority !== task.priority ||
+    form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN)
+  );
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    setBusy(true);
+    try {
+      const body: Record<string, unknown> = {
+        title: form.title, description: form.description.trim() || null, status: form.status, priority: form.priority,
+        dueDate: form.dueDate || null, projectId: form.projectId || null,
+      };
+      if (isM) body.assigneeId = form.assigneeId === OPEN ? null : form.assigneeId;
+      const out = await api(`/tasks/${taskId}`, { method: 'PATCH', body });
+      setTask(out);
+      notify('המשימה נשמרה');
+      onChanged();
+    } catch (err: any) { notify(err.message, true); }
+    finally { setBusy(false); }
+  };
+
+  // ----- הצ'אט -----
+  const [text, setText] = useState('');
+  const [toId, setToId] = useState(''); // ריק = הערה לכולם
+  const [sending, setSending] = useState(false);
+  const bottom = useRef<HTMLDivElement>(null);
+  const addComment = useCallback((c: TaskComment) => {
+    if (c.taskId !== taskId) return;
+    setComments(list => (list && !list.some(x => x.id === c.id) ? [...list, c] : list));
+  }, [taskId, setComments]);
+  useSocketEvent('task:comment', addComment);
+  useSocketEvent('task:question', addComment);
+  useEffect(() => { bottom.current?.scrollIntoView?.({ block: 'nearest' }); }, [comments?.length]);
+
+  const send = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) return;
+    setSending(true);
+    try {
+      const c = await api<TaskComment>(`/tasks/${taskId}/comments`, { body: { body: text, toId: toId || null } });
+      addComment(c);
+      setText('');
+      if (toId) notify(`השאלה נשלחה אל ${c.toName}`);
+    } catch (err: any) { notify(err.message, true); reloadComments(); }
+    finally { setSending(false); }
+  };
+
+  if (error) return (
+    <>
+      <button className="btn sm gh" onClick={onBack}>→ חזרה למשימות</button>
+      <p className="err-msg" role="alert">{error}</p>
+    </>
+  );
+  if (!task || !form) return <p className="muted">טוען…</p>;
+
+  const set = (patch: Partial<NonNullable<typeof form>>) => setForm(f => ({ ...f!, ...patch }));
+  const activeProjects = projects?.filter(p => p.active || p.id === task.projectId) ?? [];
+  const people = isM ? (emps?.filter(e => e.active) ?? []) : [];
+
+  return (
+    <>
+      <button className="btn sm gh" onClick={onBack}>→ חזרה למשימות</button>
+      <h1>{task.pinned && '🔥 '}{task.title}</h1>
+      <p className="sub">
+        {task.open ? 'משימה פתוחה לכולם' : `באחריות ${task.assigneeName}`}
+        {task.createdByName && ` · הועלתה על ידי ${task.createdByName}`}
+        {task.trackedSec > 0 && ` · ⏱ ${fmtHMS(task.trackedSec)} הושקעו`}
+      </p>
+
+      <div className="task-page">
+        <form className="card" onSubmit={save}>
+          <h3>פרטי המשימה</h3>
+          {!canEdit && <p className="muted">רק האחראי על המשימה או מנהל יכולים לערוך אותה. אפשר להשתתף בשיחה משמאל.</p>}
+          <fieldset disabled={!canEdit || busy} className="plain">
+            <label>כותרת<input value={form.title} onChange={e => set({ title: e.target.value })} required maxLength={200} /></label>
+            <label>תיאור<textarea value={form.description} onChange={e => set({ description: e.target.value })} maxLength={2000} rows={5} /></label>
+            <div className="row2">
+              <label>סטטוס
+                <select value={form.status} onChange={e => set({ status: e.target.value })}>
+                  {COLS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </label>
+              <label>עדיפות
+                <select value={form.priority} onChange={e => set({ priority: +e.target.value })}>
+                  {[1, 2, 3].map(p => <option key={p} value={p}>{PRIO[p]}</option>)}
+                </select>
+              </label>
+              <label>תאריך יעד<input type="date" value={form.dueDate} onChange={e => set({ dueDate: e.target.value })} /></label>
+            </div>
+            <div className="row2">
+              <label>פרויקט
+                <select value={form.projectId} onChange={e => set({ projectId: e.target.value })}>
+                  <option value="">ללא</option>
+                  {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+              {isM && (
+                <label>אחראי
+                  <select value={form.assigneeId} onChange={e => set({ assigneeId: e.target.value })}>
+                    <option value={OPEN}>🙋 פתוחה לכולם</option>
+                    {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+              )}
+            </div>
+          </fieldset>
+          {canEdit && (
+            <div className="btns">
+              <button className="btn sm go" disabled={!dirty || busy}>{busy ? 'שומר…' : 'שמירה'}</button>
+              {dirty && <button type="button" className="btn sm gh" onClick={() => setForm(null)}>ביטול שינויים</button>}
+            </div>
+          )}
+        </form>
+
+        <section className="card chat" aria-label="שיחה על המשימה">
+          <h3>💬 שיחה על המשימה</h3>
+          <div className="chat-log" role="log" aria-live="polite">
+            {comments?.length === 0 && <p className="muted">עדיין אין הודעות. אפשר לכתוב הערה, או לשאול עובד מסוים שאלה.</p>}
+            {comments?.map(c => (
+              <div key={c.id} className={'msg' + (c.authorId === me.id ? ' mine' : '') + (c.toId ? ' q' : '')}>
+                <div className="msg-head">
+                  <b>{c.authorId === me.id ? 'אני' : c.authorName}</b>
+                  {c.toId && <span className="tag">❓ שאלה אל {c.toId === me.id ? 'אליי' : c.toName}</span>}
+                  <span className="muted">{stamp(c.createdAt)}</span>
+                </div>
+                <p>{c.body}</p>
+              </div>
+            ))}
+            <div ref={bottom} />
+          </div>
+          <form onSubmit={send} className="chat-form">
+            <label>למי
+              <select value={toId} onChange={e => setToId(e.target.value)}>
+                <option value="">💬 הערה לכולם</option>
+                {colleagues?.map(c => <option key={c.id} value={c.id}>❓ שאלה אל {c.name}</option>)}
+              </select>
+            </label>
+            <textarea value={text} onChange={e => setText(e.target.value)} maxLength={2000} rows={3} required
+              placeholder={toId ? 'מה תרצו לשאול?' : 'כתבו הערה על המשימה…'} aria-label="תוכן ההודעה" />
+            <button className="btn sm" disabled={sending || !text.trim()}>{sending ? 'שולח…' : toId ? 'שליחת שאלה' : 'שליחה'}</button>
+          </form>
+        </section>
+      </div>
+    </>
+  );
+}

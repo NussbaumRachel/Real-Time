@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS task_time_entries(
   start_at TEXT NOT NULL, end_at TEXT, auto_stop_at TEXT, auto_closed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_tte_task ON task_time_entries(task_id);
 CREATE INDEX IF NOT EXISTS idx_tte_open ON task_time_entries(employee_id, end_at);
+CREATE TABLE IF NOT EXISTS task_comments(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, author_id TEXT NOT NULL REFERENCES employees(id),
+  to_id TEXT REFERENCES employees(id), body TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_comments_task ON task_comments(task_id, created_at);
 CREATE TABLE IF NOT EXISTS projects(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);

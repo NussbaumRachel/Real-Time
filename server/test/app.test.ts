@@ -632,3 +632,60 @@ describe('פרויקטים ופירוק משימות בעזרת AI', () => {
     expect(db.get('SELECT title, project_id, parent_id FROM tasks')).toEqual({ title: 'ישנה', project_id: null, parent_id: null });
   });
 });
+
+describe('הערות ושאלות על משימה', () => {
+  async function withTeam() {
+    const s = await setup();
+    const id = newId();
+    s.db.run('INSERT INTO employees(id,name,email,password_hash,role,created_at) VALUES(?,?,?,?,?,?)',
+      [id, 'שרה בדיקה', 'e2@test.com', bcrypt.hashSync('password123', 4), 'EMPLOYEE', new Date().toISOString()]);
+    return { ...s, emp2Id: id };
+  }
+
+  it('הערה נשמרת ומופיעה לכל מי שרואה את המשימה הפתוחה', async () => {
+    const { login } = await withTeam();
+    const a = await login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה', open: true }).expect(201)).body;
+    await a.post(`/api/tasks/${t.id}/comments`).send({ body: 'שימו לב לפרטים' }).expect(201);
+    const b = await login('e2@test.com');
+    const list = (await b.get(`/api/tasks/${t.id}/comments`).expect(200)).body;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ body: 'שימו לב לפרטים', authorName: 'דוד בדיקה', toId: null });
+  });
+
+  it('שאלה לעובד מסוים נשלחת בסוקט עם שם המשימה, והנשאל מקבל גישה לשיחה', async () => {
+    const { login, emp2Id, db } = await withTeam();
+    const events: any[] = [];
+    const io: any = { to: (room: string) => ({ emit: (ev: string, p: any) => events.push({ room, ev, p }) }) };
+    const app2 = createApp({ db, jwtSecret: 'test-secret', loginRateLimit: 1000, io });
+    const agent = request.agent(app2);
+    await agent.post('/api/auth/login').send({ email: 'e@test.com', password: 'password123' }).expect(200);
+    const t = (await agent.post('/api/tasks').send({ title: 'לסדר מחסן' }).expect(201)).body; // משימה אישית של דוד
+    const b = await login('e2@test.com');
+    await b.get(`/api/tasks/${t.id}`).expect(404); // שרה עדיין לא רואה אותה
+    await agent.post(`/api/tasks/${t.id}/comments`).send({ body: 'איפה המפתח?', toId: emp2Id }).expect(201);
+    const q = events.find(e => e.ev === 'task:question');
+    expect(q.room).toBe(`user:${emp2Id}`);
+    expect(q.p).toMatchObject({ taskTitle: 'לסדר מחסן', body: 'איפה המפתח?' });
+    await b.get(`/api/tasks/${t.id}`).expect(200);
+    await b.post(`/api/tasks/${t.id}/comments`).send({ body: 'במגירה' }).expect(201);
+    expect((await agent.get(`/api/tasks/${t.id}/comments`).expect(200)).body).toHaveLength(2);
+  });
+
+  it('ולידציה: הודעה ריקה, שאלה לעצמי ועובד לא קיים נדחות', async () => {
+    const { login, empId } = await withTeam();
+    const a = await login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה' }).expect(201)).body;
+    await a.post(`/api/tasks/${t.id}/comments`).send({ body: '   ' }).expect(400);
+    await a.post(`/api/tasks/${t.id}/comments`).send({ body: 'שלום', toId: empId }).expect(400);
+    await a.post(`/api/tasks/${t.id}/comments`).send({ body: 'שלום', toId: 'nope' }).expect(400);
+  });
+
+  it('רשימת עמיתים זמינה לעובד ולא כוללת אותו עצמו', async () => {
+    const { login } = await withTeam();
+    const a = await login('e@test.com');
+    const names = (await a.get('/api/colleagues').expect(200)).body.map((x: any) => x.name);
+    expect(names).toContain('שרה בדיקה');
+    expect(names).not.toContain('דוד בדיקה');
+  });
+});

@@ -295,3 +295,20 @@ details.card summary{font-size:15px}
 .tmr{font-variant-numeric:tabular-nums;font-weight:600}.tmr.run{color:var(--g)}
 
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ===== דף משימה וצ'אט ===== */
+.task.clickable{cursor:pointer}.task.clickable:hover{border-color:var(--a)}
+.task-title{all:unset;display:block;font-weight:700;cursor:pointer;color:var(--t)}.task-title:hover{color:var(--a)}.task-title:focus-visible{outline:2px solid var(--a);outline-offset:2px;border-radius:4px}
+.task-page{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:900px){.task-page{grid-template-columns:1fr}}
+fieldset.plain{border:0;padding:0;margin:0;min-width:0;display:grid;gap:12px}
+fieldset.plain textarea{width:100%;resize:vertical}
+.chat{display:flex;flex-direction:column;gap:12px}
+.chat-log{display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto;padding:4px}
+.msg{background:var(--p2);border:1px solid var(--b);border-radius:var(--rad-md);padding:8px 12px;max-width:90%;align-self:flex-start}
+.msg.mine{background:var(--a-c);align-self:flex-end}
+.msg.q{border-color:var(--a2);background:var(--a2-c)}
+.msg p{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px}
+.chat-form{display:grid;gap:8px}.chat-form textarea{width:100%;resize:vertical}
+blockquote.question{margin:8px 0;padding:10px 14px;border-inline-start:4px solid var(--a2);background:var(--a2-c);border-radius:var(--rad-sm);white-space:pre-wrap;overflow-wrap:anywhere}

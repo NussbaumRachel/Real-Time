@@ -12,6 +12,8 @@ import Team from './views/Team';
 import Payroll from './views/Payroll';
 import Admin from './views/Admin';
 import AnalogClock from './views/AnalogClock';
+import { Modal } from './views/TaskTimers';
+import type { TaskComment } from './views/TaskPage';
 
 export interface Me { id: string; name: string; email: string; role: 'EMPLOYEE' | 'MANAGER' }
 
@@ -129,13 +131,20 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [tab, setTab] = useState<string>('clock');
   const [stamp, setStamp] = useState(0); // מרענן מסכים כשמגיעה התראה
   const bump = useCallback(() => setStamp(s => s + 1), []);
+  // שאלה שנשלחה אליי על משימה: חלונית קופצת עם שם המשימה והשאלה
+  const [questions, setQuestions] = useState<(TaskComment & { taskTitle: string })[]>([]);
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
+  const clearFocus = useCallback(() => setFocusTaskId(null), []);
+  useSocketEvent('task:question', useCallback((q: TaskComment & { taskTitle: string }) => setQuestions(l => (l.some(x => x.id === q.id) ? l : [...l, q])), []));
+  const question = questions[0];
+  const answer = () => { setTab('tasks'); setFocusTaskId(question.taskId); setQuestions(l => l.slice(1)); };
 
   useSocketEvent('task:pinned', useCallback((t: any) => { notify(t.open ? `🔥 משימה פתוחה הוקפצה: ${t.title}` : `🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
   useSocketEvent('request:decided', useCallback((r: any) => { notify(r.status === 'APPROVED' ? 'הבקשה שלך אושרה ✔' : 'הבקשה שלך נדחתה', r.status !== 'APPROVED'); bump(); }, [notify, bump]));
   useSocketEvent('task-timer:stopped', useCallback((p: any) => { notify(p.message); bump(); }, [notify, bump]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
   return (
     <>
       <aside>
@@ -158,7 +167,18 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </button>
         </div>
       </aside>
-      <main><View me={me} stamp={stamp} /></main>
+      <main><View me={me} stamp={stamp} focusTaskId={focusTaskId} onFocusHandled={clearFocus} /></main>
+      {question && (
+        <Modal title={`שאלה על המשימה "${question.taskTitle}"`} onClose={() => setQuestions(l => l.slice(1))}>
+          <p className="muted"><b>{question.authorName}</b> שואל/ת אותך:</p>
+          <blockquote className="question">{question.body}</blockquote>
+          {questions.length > 1 && <p className="muted">ועוד {questions.length - 1} שאלות ממתינות.</p>}
+          <div className="btns">
+            <button className="btn sm go" onClick={answer}>💬 מעבר למשימה והשבה</button>
+            <button className="btn sm gh" onClick={() => setQuestions(l => l.slice(1))}>אענה אחר כך</button>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

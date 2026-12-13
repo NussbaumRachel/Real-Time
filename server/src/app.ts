@@ -345,6 +345,62 @@ export function createApp(cfg: AppConfig) {
         : db.all(`${TASK_SELECT} WHERE t.assignee_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE') ${ORDER}`, [me(res).id]);
     res.json(withTime(rows, me(res).id));
   });
+  /** מי רואה משימה: מנהל, האחראי, כל עובד כשהיא פתוחה, ומי ששאלו אותו שאלה או כתב בה הערה */
+  const canSeeTask = (t: Row, u: User) =>
+    u.role === 'MANAGER' || t.assignee_id === u.id || (!t.assignee_id && t.status !== 'DONE') ||
+    !!db.get('SELECT 1 x FROM task_comments WHERE task_id=? AND (author_id=? OR to_id=?)', [t.id, u.id, u.id]);
+  const visibleTask = (id: string, res: Response) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
+    if (!t || !canSeeTask(t, me(res))) throw new HttpError(404, 'המשימה לא נמצאה.');
+    return t;
+  };
+  api.get('/tasks/:id', (req, res) => {
+    visibleTask(String(req.params.id), res);
+    res.json(taskFor(String(req.params.id), res));
+  });
+
+  // ---------- הערות ושאלות על משימה (צ'אט פנימי) ----------
+  // הערה רגילה גלויה לכל מי שרואה את המשימה. הערה עם toId היא שאלה לעובד מסוים: הוא מקבל חלונית קופצת.
+  const commentOut = (c: Row) => ({
+    id: c.id, taskId: c.task_id, authorId: c.author_id, authorName: c.author_name, toId: c.to_id ?? null, toName: c.to_name ?? null,
+    body: c.body, createdAt: c.created_at,
+  });
+  const COMMENT_SELECT = `SELECT c.*, a.name author_name, r.name to_name FROM task_comments c
+    JOIN employees a ON a.id=c.author_id LEFT JOIN employees r ON r.id=c.to_id`;
+  api.get('/colleagues', (_req, res) =>
+    res.json(db.all('SELECT id,name FROM employees WHERE active=1 ORDER BY name').filter(e => e.id !== me(res).id)));
+  api.get('/tasks/:id/comments', (req, res) => {
+    const t = visibleTask(String(req.params.id), res);
+    res.json(db.all(`${COMMENT_SELECT} WHERE c.task_id=? ORDER BY c.created_at, c.rowid`, [t.id]).map(commentOut));
+  });
+  const commentLimiter = rateLimit({
+    windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false,
+    keyGenerator: (_req, res) => (res as Response).locals.user.id,
+    message: { error: 'יותר מדי הודעות בדקה האחרונה. נסו שוב בעוד רגע.' },
+  });
+  api.post('/tasks/:id/comments', commentLimiter, (req, res) => {
+    const t = visibleTask(String(req.params.id), res);
+    const b = z.object({
+      body: z.string().trim().min(1, 'ההודעה ריקה').max(2000, 'ההודעה ארוכה מדי (עד 2000 תווים)'),
+      toId: z.string().nullable().optional(),
+    }).parse(req.body);
+    if (b.toId) {
+      if (b.toId === me(res).id) throw new HttpError(400, 'אי אפשר לשלוח שאלה לעצמך.');
+      if (!db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [b.toId])) throw new HttpError(400, 'העובד לא נמצא.');
+    }
+    const id = newId();
+    db.run('INSERT INTO task_comments(id,task_id,author_id,to_id,body,created_at) VALUES(?,?,?,?,?,?)', [
+      id, t.id, me(res).id, b.toId ?? null, b.body, new Date().toISOString(),
+    ]);
+    const out = commentOut(db.get(`${COMMENT_SELECT} WHERE c.id=?`, [id])!);
+    // מעדכנים את מי שמעורב במשימה: האחראי, מי שהעלה אותה, מי שכבר השתתף בשיחה ומי ששאלו אותו
+    const people = new Set<string>([t.assignee_id, t.created_by_id, b.toId, ...db.all('SELECT DISTINCT author_id a FROM task_comments WHERE task_id=?', [t.id]).map(r => r.a)]
+      .filter((x): x is string => !!x && x !== me(res).id));
+    people.forEach(uid => cfg.io?.to(`user:${uid}`).emit('task:comment', out));
+    if (b.toId) cfg.io?.to(`user:${b.toId}`).emit('task:question', { ...out, taskTitle: t.title });
+    res.status(201).json(out);
+  });
+
   api.post('/tasks', (req, res) => {
     const b = taskBody.parse(req.body);
     const isManager = me(res).role === 'MANAGER';
