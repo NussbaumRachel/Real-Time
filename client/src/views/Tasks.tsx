@@ -1,74 +1,209 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { api } from '../api';
-import { useLoad } from '../util';
+import { fmtHMS, useLoad, useSocketEvent } from '../util';
+import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
+import SplitDialog from './SplitDialog';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
 const COLS = [['TODO', 'לביצוע'], ['DOING', 'בתהליך'], ['DONE', 'הושלם']] as const;
 const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
+const OPEN = '__open'; // ערך בבוררים: "פתוחה לכולם"
+const ALL = '__all';
 
 export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
   const notify = useToast();
   const isM = me.role === 'MANAGER';
-  const { data: tasks, error, reload } = useLoad<any[]>(() => api('/tasks'), [stamp]);
+  const fetchedAt = useRef(Date.now()); // מתי הגיעו הנתונים מהשרת, לחישוב שעונים חיים
+  const { data: tasks, error, reload } = useLoad<any[]>(() => api<any[]>('/tasks').then(d => { fetchedAt.current = Date.now(); return d; }), [stamp]);
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
+  const { data: projects } = useLoad<any[]>(() => api('/projects'), [stamp]);
+  const activeProjects = projects?.filter(p => p.active) ?? [];
+  const [projectId, setProjectId] = useState(''); // פרויקט למשימה חדשה (לא חובה)
+  const [splitting, setSplitting] = useState<any>(null);
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
   const [prio, setPrio] = useState(2);
-  const [assignee, setAssignee] = useState(me.id);
-  const name = (id: string) => emps?.find(e => e.id === id)?.name ?? (id === me.id ? 'אני' : '');
+  const [target, setTarget] = useState<string>(me.id); // למי המשימה: אני, עובד אחר (מנהל) או פתוחה לכולם
+  const [who, setWho] = useState<string>(ALL); // סינון הקנבן לפי עובד (מנהל)
 
-  const run = async (fn: () => Promise<unknown>) => { try { await fn(); reload(); } catch (e: any) { notify(e.message, true); } };
+  // משימה פתוחה נוספה, נלקחה או הוחזרה ללוח, אצל מישהו אחר בצוות
+  useSocketEvent('task:open', reload);
+  useSocketEvent('task:claimed', reload);
+  useSocketEvent('task-timer:stopped', reload);
+
+  // שעונים חיים: הזמן מהשרת + מה שעבר מאז הטעינה
+  useTick();
+  const liveSec = (t: any) => {
+    if (!t.myRunningSince) return t.trackedSec ?? 0;
+    const sinceFetch = (Date.now() - fetchedAt.current) / 1000;
+    const stopAt = t.myAutoStopAt ? (Date.parse(t.myAutoStopAt) - fetchedAt.current) / 1000 : Infinity;
+    return t.trackedSec + Math.max(0, Math.min(sinceFetch, stopAt));
+  };
+  const [startFor, setStartFor] = useState<{ task: any; running: RunningTimer[] } | null>(null);
+  const startTimer = async (t: any) => {
+    try {
+      const { running } = await api<{ running: RunningTimer[] }>('/task-timers');
+      // שעונים אחרים רצים: שואלים אם להשהות אותם או להמשיך במקביל
+      if (running.length) setStartFor({ task: t, running });
+      else await run(() => api(`/tasks/${t.id}/timer/start`, { body: { pause: [] } }));
+    } catch (e: any) { notify(e.message, true); }
+  };
+  const confirmStart = (pause: string[]) => {
+    const t = startFor!.task;
+    setStartFor(null);
+    run(() => api(`/tasks/${t.id}/timer/start`, { body: { pause } }));
+  };
+  const stopTimer = (t: any) => run(() => api(`/tasks/${t.id}/timer/stop`, { method: 'POST', body: {} }));
+  const timerCtl = (t: any) => {
+    const mine = t.assigneeId === me.id && t.status !== 'DONE';
+    const sec = liveSec(t);
+    if (!mine) return sec > 0 ? <span className="tmr" title="זמן שהושקע במשימה">⏱ {fmtHMS(sec)}</span> : null;
+    return t.myRunningSince
+      ? <button className="btn sm gh" onClick={() => stopTimer(t)} aria-label="עצור שעון משימה"><span className="tmr run">⏸ {fmtHMS(sec)}</span></button>
+      : <button className="btn sm gh" onClick={() => startTimer(t)} aria-label="הפעל שעון משימה"><span className="tmr">▶ {fmtHMS(sec)}</span></button>;
+  };
+
+  const activeEmps = emps?.filter(e => e.active) ?? [];
+  const run = async (fn: () => Promise<unknown>, ok?: string) => {
+    try { await fn(); if (ok) notify(ok); } catch (e: any) { notify(e.message, true); }
+    reload();
+  };
   const add = (e: FormEvent) => {
     e.preventDefault();
-    run(async () => { await api('/tasks', { body: { title, priority: prio, dueDate: due || null, assigneeId: isM ? assignee : undefined } }); setTitle(''); setDue(''); });
+    const open = target === OPEN;
+    run(async () => {
+      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined, projectId: projectId || null } });
+      setTitle(''); setDue('');
+    }, open ? 'המשימה נוספה ללוח הפתוח' : undefined);
   };
   const move = (t: any, dir: number) => {
     const i = COLS.findIndex(c => c[0] === t.status) + dir;
     if (i >= 0 && i < COLS.length) run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { status: COLS[i][0] } }));
   };
+  const claim = (t: any) => run(() => api(`/tasks/${t.id}/claim`, { method: 'POST', body: {} }), `לקחת את "${t.title}" לאחריותך`);
+  const release = (t: any) => run(() => api(`/tasks/${t.id}/release`, { method: 'POST', body: {} }), 'המשימה הוחזרה ללוח הפתוח');
+  const reassign = (t: any, v: string) => run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { assigneeId: v === OPEN ? null : v } }));
+
+  const assignSelect = (t: any) => (
+    <select aria-label="העבר לעובד אחר" value={t.assigneeId ?? OPEN} onChange={e => reassign(t, e.target.value)}>
+      <option value={OPEN}>🙋 פתוחה לכולם</option>
+      {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+    </select>
+  );
+  const pinBtn = (t: any) => (
+    <button className="btn sm gh" onClick={() => run(() => api(`/tasks/${t.id}/pin`, { body: { pinned: !t.pinned } }))}>{t.pinned ? 'בטל הקפצה' : '🔥 הקפץ'}</button>
+  );
+  // מי יכול לפרק: מנהל, האחראי, או מי שהעלה משימה פתוחה (כמו בשרת)
+  const canSplit = (t: any) => t.status !== 'DONE' && (isM || t.assigneeId === me.id || (t.open && t.createdById === me.id));
+  const splitBtn = (t: any) => canSplit(t) && (
+    <button className="btn sm gh" onClick={() => setSplitting(t)} title="פירוק לתתי־משימות בעזרת AI לפי אפיון הפרויקט">✨ פרק</button>
+  );
+  const meta = (t: any) => (t.projectName || t.parentTitle) && (
+    <div className="row start">
+      {t.projectName && <span className="tag">📁 {t.projectName}</span>}
+      {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
+    </div>
+  );
+  const dueTag = (t: any) => t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>;
 
   if (error) return <p className="err-msg" role="alert">{error}</p>;
+  const open = tasks?.filter(t => t.open && t.status !== 'DONE') ?? [];
+  const mine = tasks?.filter(t => !t.open && (who === ALL || t.assigneeId === who)) ?? [];
+
   // בעברית (RTL) "ימינה" הוא קדימה בתהליך
   return (
     <>
       <h1>משימות</h1>
-      <p className="sub">{isM ? 'כל משימות הצוות. אפשר להקצות, להעביר ולהקפיץ.' : 'המשימות שלך.'}</p>
+      <p className="sub">{isM ? 'כל משימות הצוות. אפשר להקצות, להעביר, להקפיץ ולפתוח משימות לכולם.' : 'המשימות שלך, ומשימות פתוחות שאפשר לקחת.'}</p>
       <form className="card row2" onSubmit={add}>
         <label className="grow">משימה חדשה<input value={title} onChange={e => setTitle(e.target.value)} required maxLength={200} /></label>
         <label>תאריך יעד<input type="date" value={due} onChange={e => setDue(e.target.value)} /></label>
         <label>עדיפות<select value={prio} onChange={e => setPrio(+e.target.value)}>{[1, 2, 3].map(p => <option key={p} value={p}>{PRIO[p]}</option>)}</select></label>
-        {isM && <label>אחראי<select value={assignee} onChange={e => setAssignee(e.target.value)}>{emps?.filter(e => e.active).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>}
+        {activeProjects.length > 0 && (
+          <label>פרויקט
+            <select value={projectId} onChange={e => setProjectId(e.target.value)}>
+              <option value="">ללא</option>
+              {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        )}
+        <label>למי
+          <select value={target} onChange={e => setTarget(e.target.value)}>
+            <option value={me.id}>אליי</option>
+            <option value={OPEN}>🙋 פתוחה לכולם</option>
+            {isM && activeEmps.filter(e => e.id !== me.id).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+          </select>
+        </label>
         <button className="btn sm">הוספה</button>
       </form>
+
+      <div className="card">
+        <h3>🙋 פתוחות לכולם ({open.length})</h3>
+        {open.length === 0 && <p className="muted">אין כרגע משימות פתוחות.</p>}
+        <div className="open-grid">
+          {open.map(t => (
+            <div key={t.id} className={'task' + (t.pinned ? ' hot' : '')}>
+              <b>{t.pinned && '🔥 '}{t.title}</b>
+              {meta(t)}
+              <div className="row">
+                <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}</span>
+                {dueTag(t)}
+              </div>
+              <div className="row">
+                <button className="btn sm go" onClick={() => claim(t)}>✋ אני לוקח/ת</button>
+                {splitBtn(t)}
+                {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {isM && (
+        <div className="row2">
+          <label>הצג משימות של
+            <select value={who} onChange={e => setWho(e.target.value)}>
+              <option value={ALL}>כל הצוות</option>
+              {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
       <div className="kan">
         {COLS.map(([st, label]) => (
           <div className="col" key={st}>
-            <h4>{label} ({tasks?.filter(t => t.status === st).length ?? 0})</h4>
-            {tasks?.filter(t => t.status === st).map(t => (
+            <h4>{label} ({mine.filter(t => t.status === st).length})</h4>
+            {mine.filter(t => t.status === st).map(t => (
               <div key={t.id} className={'task' + (t.pinned ? ' hot' : '')}>
                 <b>{t.pinned && '🔥 '}{t.title}</b>
+                {meta(t)}
                 <div className="row">
-                  <span>{isM && name(t.assigneeId)} · {PRIO[t.priority]}</span>
-                  {t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>}
+                  <span>{isM && t.assigneeName && `${t.assigneeName} · `}{PRIO[t.priority]}</span>
+                  {dueTag(t)}
+                </div>
+                <div className="row">
+                  {timerCtl(t)}
+                  {t.myAutoStopAt && t.myRunningSince && <span className="muted">ייעצר אוטומטית</span>}
                 </div>
                 <div className="row">
                   <span>
                     <button className="btn sm gh" disabled={st === 'DONE'} onClick={() => move(t, 1)} aria-label="העבר לשלב הבא">→</button>{' '}
                     <button className="btn sm gh" disabled={st === 'TODO'} onClick={() => move(t, -1)} aria-label="העבר לשלב הקודם">←</button>
                   </span>
-                  {isM && <>
-                    <button className="btn sm gh" onClick={() => run(() => api(`/tasks/${t.id}/pin`, { body: { pinned: !t.pinned } }))}>{t.pinned ? 'בטל הקפצה' : '🔥 הקפץ'}</button>
-                    <select aria-label="העבר לעובד אחר" value={t.assigneeId} onChange={e => run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { assigneeId: e.target.value } }))}>
-                      {emps?.filter(e => e.active).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-                    </select>
-                  </>}
+                  {splitBtn(t)}
+                  {st !== 'DONE' && <button className="btn sm gh" onClick={() => release(t)} title="המשימה תחזור ללוח הפתוח וכל אחד יוכל לקחת אותה">↩ החזר ללוח</button>}
+                  {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
                 </div>
               </div>
             ))}
           </div>
         ))}
       </div>
+      {splitting && (
+        <SplitDialog task={splitting} projects={activeProjects} onClose={() => setSplitting(null)} onSaved={() => { setSplitting(null); reload(); }} />
+      )}
+      {startFor && <StartTimerDialog running={startFor.running} title={startFor.task.title} onConfirm={confirmStart} onCancel={() => setStartFor(null)} />}
     </>
   );
 }

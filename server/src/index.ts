@@ -10,6 +10,8 @@ import { AppConfig, createApp } from './app';
 import { seedIfEmpty } from './seed';
 import { autoCloseStale } from './services/clock';
 import { getSettings } from './services/settings';
+import { autoCloseStaleTimers, closeDue } from './services/taskTimer';
+import { createClaudeSplitter } from './services/aiSplit';
 
 async function main() {
   const dataDir = process.env.DATA_DIR ?? path.join(import.meta.dirname, '..', 'data');
@@ -27,7 +29,10 @@ async function main() {
 
   const production = process.env.NODE_ENV === 'production';
   const clientDir = path.join(import.meta.dirname, '..', '..', 'client', 'dist');
-  const cfg: AppConfig = { db, jwtSecret, production, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  // פירוק משימות בעזרת AI פעיל רק כשהוגדר מפתח API
+  const splitter = process.env.ANTHROPIC_API_KEY ? createClaudeSplitter() : null;
+  if (!splitter) console.log('ANTHROPIC_API_KEY לא הוגדר: פירוק משימות בעזרת AI כבוי.');
+  const cfg: AppConfig = { db, jwtSecret, production, splitter, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
   const server = http.createServer(createApp(cfg));
   const io = new Server(server, { cors: production ? undefined : { origin: true, credentials: true } });
@@ -40,6 +45,7 @@ async function main() {
       const e = db.get('SELECT id,role,active FROM employees WHERE id=?', [p.sub]);
       if (!e || !e.active) throw new Error('inactive');
       socket.join(`user:${e.id}`);
+      socket.join('all'); // עדכונים לכל הצוות, למשל משימה פתוחה שנוספה או נלקחה
       if (e.role === 'MANAGER') socket.join('team');
       next();
     } catch { next(new Error('unauthorized')); }
@@ -52,6 +58,15 @@ async function main() {
       io.to(`user:${id}`).emit('shift:autoclosed', { message: 'המשמרת שלך נסגרה אוטומטית. יש להגיש בקשת תיקון דיווח.' });
       io.to('team').emit('presence:update', { employeeId: id, state: 'OFF', at: new Date().toISOString() });
     }
+  });
+
+  // שעוני משימות: עצירה מתוזמנת ("לעצור בעוד X דקות"), ושעון שנשכח פתוח נסגר אחרי מקסימום השעות של משמרת. בדיקה כל דקה.
+  cron.schedule('* * * * *', () => {
+    const due = closeDue(db);
+    const stale = autoCloseStaleTimers(db, getSettings(db).maxOpenShiftHours);
+    for (const e of due) io.to(`user:${e.employee_id}`).emit('task-timer:stopped', { taskId: e.task_id, message: 'שעון משימה נעצר כמתוכנן.' });
+    for (const e of stale)
+      io.to(`user:${e.employee_id}`).emit('task-timer:stopped', { taskId: e.task_id, message: 'שעון משימה שנשכח פתוח נסגר אוטומטית.' });
   });
 
   const port = Number(process.env.PORT ?? 3000);

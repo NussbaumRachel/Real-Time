@@ -14,12 +14,16 @@ export class DB {
     const db = new DB(new SQL.Database(buf), file);
     db.raw.run('PRAGMA foreign_keys = ON');
     db.raw.run(SCHEMA);
+    migrate(db);
     return db;
   }
 
-  run(sql: string, params: any[] = []) {
+  /** מריץ פקודה ומחזיר את מספר השורות שהשתנו */
+  run(sql: string, params: any[] = []): number {
     this.raw.run(sql, params);
+    const changed = this.raw.getRowsModified();
     this.scheduleSave();
+    return changed;
   }
   all(sql: string, params: any[] = []): Row[] {
     const st = this.raw.prepare(sql);
@@ -51,6 +55,32 @@ export class DB {
 let idCounter = 0;
 export const newId = () => Date.now().toString(36) + (idCounter++).toString(36) + Math.random().toString(36).slice(2, 7);
 
+/** assignee_id ריק = משימה פתוחה לכולם; claimed_at = מתי עובד לקח אותה לאחריותו */
+const TASKS_COLUMNS = `
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'TODO',
+  priority INTEGER NOT NULL DEFAULT 2, pinned INTEGER NOT NULL DEFAULT 0, due_date TEXT,
+  assignee_id TEXT, created_by_id TEXT NOT NULL, created_at TEXT NOT NULL, claimed_at TEXT,
+  project_id TEXT, parent_id TEXT`;
+
+/** שדרוג מסדים שנוצרו בגרסה קודמת. כל שלב בודק בעצמו אם הוא נדרש. */
+function migrate(db: DB) {
+  // משימות פתוחות: האחראי היה NOT NULL ולא היה claimed_at. SQLite לא משנה אילוץ של עמודה, לכן בונים את הטבלה מחדש.
+  const cols = db.all('PRAGMA table_info(tasks)');
+  if (!cols.some(c => c.name === 'claimed_at')) {
+    db.tx(() => {
+      db.run(`CREATE TABLE tasks_new(${TASKS_COLUMNS})`);
+      db.run(`INSERT INTO tasks_new(id,title,description,status,priority,pinned,due_date,assignee_id,created_by_id,created_at)
+              SELECT id,title,description,status,priority,pinned,due_date,assignee_id,created_by_id,created_at FROM tasks`);
+      db.run('DROP TABLE tasks');
+      db.run('ALTER TABLE tasks_new RENAME TO tasks');
+    });
+  }
+  // פירוק משימות: שיוך לפרויקט ולמשימת־אב. עמודות חדשות שאפשר להוסיף בלי לבנות את הטבלה מחדש.
+  const names = new Set(db.all('PRAGMA table_info(tasks)').map(c => c.name));
+  if (!names.has('project_id')) db.run('ALTER TABLE tasks ADD COLUMN project_id TEXT');
+  if (!names.has('parent_id')) db.run('ALTER TABLE tasks ADD COLUMN parent_id TEXT');
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS employees(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
@@ -63,10 +93,15 @@ CREATE TABLE IF NOT EXISTS shifts(
 CREATE INDEX IF NOT EXISTS idx_shifts_emp ON shifts(employee_id, start_at);
 CREATE TABLE IF NOT EXISTS breaks(
   id TEXT PRIMARY KEY, shift_id TEXT NOT NULL REFERENCES shifts(id), start_at TEXT NOT NULL, end_at TEXT);
-CREATE TABLE IF NOT EXISTS tasks(
-  id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'TODO',
-  priority INTEGER NOT NULL DEFAULT 2, pinned INTEGER NOT NULL DEFAULT 0, due_date TEXT,
-  assignee_id TEXT NOT NULL, created_by_id TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks(${TASKS_COLUMNS});
+CREATE TABLE IF NOT EXISTS task_time_entries(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, employee_id TEXT NOT NULL REFERENCES employees(id),
+  start_at TEXT NOT NULL, end_at TEXT, auto_stop_at TEXT, auto_closed INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_tte_task ON task_time_entries(task_id);
+CREATE INDEX IF NOT EXISTS idx_tte_open ON task_time_entries(employee_id, end_at);
+CREATE TABLE IF NOT EXISTS projects(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, type TEXT NOT NULL, from_date TEXT NOT NULL, to_date TEXT NOT NULL,
   payload TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by_id TEXT, decided_at TEXT, created_at TEXT NOT NULL);

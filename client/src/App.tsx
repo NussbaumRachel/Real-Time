@@ -5,6 +5,7 @@ import { ToastProvider, useToast } from './toast';
 import Clock from './views/Clock';
 import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
+import Projects from './views/Projects';
 import Reports from './views/Reports';
 import Requests from './views/Requests';
 import Team from './views/Team';
@@ -17,6 +18,7 @@ const TABS = [
   { id: 'clock', label: 'שעון', icon: 'schedule', all: true },
   { id: 'me', label: 'הדשבורד שלי', icon: 'summarize', all: true },
   { id: 'tasks', label: 'משימות', icon: 'task_alt', all: true },
+  { id: 'projects', label: 'פרויקטים', icon: 'folder_open', all: true },
   { id: 'reports', label: 'דוחות', icon: 'bar_chart', all: true },
   { id: 'requests', label: 'בקשות', icon: 'event_note', all: true },
   { id: 'team', label: 'דשבורד צוות', icon: 'groups', all: false },
@@ -66,11 +68,12 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [stamp, setStamp] = useState(0); // מרענן מסכים כשמגיעה התראה
   const bump = useCallback(() => setStamp(s => s + 1), []);
 
-  useSocketEvent('task:pinned', useCallback((t: any) => { notify(`🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
+  useSocketEvent('task:pinned', useCallback((t: any) => { notify(t.open ? `🔥 משימה פתוחה הוקפצה: ${t.title}` : `🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
   useSocketEvent('request:decided', useCallback((r: any) => { notify(r.status === 'APPROVED' ? 'הבקשה שלך אושרה ✔' : 'הבקשה שלך נדחתה', r.status !== 'APPROVED'); bump(); }, [notify, bump]));
+  useSocketEvent('task-timer:stopped', useCallback((p: any) => { notify(p.message); bump(); }, [notify, bump]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number }>;
   return (
     <>
       <aside>

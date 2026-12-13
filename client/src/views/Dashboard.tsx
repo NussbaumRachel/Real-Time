@@ -25,8 +25,9 @@ export default function Dashboard({ stamp }: { stamp: number }) {
             ))}
           </div>
         </div>
-        <div className="card"><h3>משימות פתוחות</h3>
-          {d.openTasks.length === 0 && <p className="muted">אין משימות פתוחות 🎉</p>}
+        <div className="card"><h3>המשימות שלי</h3>
+          {d.openTasks.length === 0 && <p className="muted">אין משימות שמחכות לך 🎉</p>}
+          {d.unclaimedTasks > 0 && <p className="muted mb-s">🙋 בלוח הפתוח מחכות {d.unclaimedTasks} משימות שאפשר לקחת.</p>}
           {d.openTasks.map((t: any) => (
             <div key={t.id} className={'task' + (t.pinned ? ' hot' : '')}>
               {t.pinned && '🔥 '}{t.title}

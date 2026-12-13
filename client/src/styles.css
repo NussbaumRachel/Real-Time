@@ -96,6 +96,22 @@ h1{font-size:28px;line-height:36px;font-weight:700;letter-spacing:-.25px;margin-
 .brk.st{background:var(--o-c);color:var(--o-d)}
 .brk .dot{background:var(--o)}
 .btns{display:flex;gap:12px;justify-content:center;align-items:center;margin-top:20px;flex-wrap:wrap}
+.clock-grid{display:grid;grid-template-columns:1fr auto;gap:24px;align-items:center}
+@media(max-width:900px){.clock-grid{grid-template-columns:1fr}}
+.analog{background:var(--p2);border:1px solid var(--b);border-radius:var(--rad-md);padding:20px;display:flex;flex-direction:column;align-items:center;gap:12px;justify-self:center}
+.analog svg{width:190px;height:190px}
+.analog .legend{margin-top:0;justify-content:center}
+.ac-face{fill:var(--p);stroke:var(--b);stroke-width:2}
+.ac-ring{fill:none;stroke:var(--p2);stroke-width:10}
+.ac-wedge-w{fill:var(--g);fill-opacity:.16}.ac-wedge-b{fill:var(--o);fill-opacity:.2}
+.ac-arc-w{fill:none;stroke:var(--g);stroke-width:8}.ac-arc-b{fill:none;stroke:var(--o);stroke-width:8}
+.ac-tick{stroke:var(--o-line);stroke-width:1.5;stroke-linecap:round}.ac-tick.big{stroke-width:2.5}
+.ac-num{fill:var(--t);font-family:Heebo,sans-serif;font-size:13px;font-weight:700}
+.ac-hour{stroke:var(--t);stroke-width:4.5;stroke-linecap:round}
+.ac-min{stroke:var(--a);stroke-width:3;stroke-linecap:round}
+.ac-sec{stroke:var(--a2);stroke-width:1.5;stroke-linecap:round}
+.ac-pivot{fill:var(--a)}
+.lg-w,.lg-b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-end:6px}.lg-w{background:var(--g)}.lg-b{background:var(--o)}
 
 /* ===== כפתורים ===== */
 .btn{border:1px solid transparent;cursor:pointer;color:#fff;font-weight:600;padding:12px 28px;border-radius:var(--rad);font-size:16px;background:var(--a);min-height:48px;transition:background var(--fast),opacity var(--fast),box-shadow var(--fast)}
@@ -158,6 +174,7 @@ label.inline:hover{background:var(--p3)}
 .task{background:var(--p);border:1px solid var(--b);border-radius:var(--rad);padding:14px;margin-bottom:10px;font-size:14px;box-shadow:var(--sh)}
 .task.hot{border-color:var(--r);background:linear-gradient(var(--r-c),var(--r-c)) top/100% 3px no-repeat,var(--p)}
 .task .row{display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:6px;font-size:12px;color:var(--m);flex-wrap:wrap}
+.open-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}.open-grid .task{margin-bottom:0}
 
 /* ===== לוח שנה ===== */
 .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
@@ -197,5 +214,28 @@ label.inline:hover{background:var(--p3)}
 .mt{margin-top:16px}
 .mb{margin-bottom:16px}
 .center-msg{margin:auto}
+.mt-xs{margin-top:6px}.mt-s{margin-top:10px}.mb-s{margin-bottom:10px}.mb-m{margin-bottom:12px}
+.row2.center{align-items:center}
+.ms-auto{margin-inline-start:auto}
+.pre{white-space:pre-wrap}
+.start{justify-content:flex-start!important}
+.w100{width:100%}.bold{font-weight:600}.num{width:90px}
+.check{flex-direction:row;align-items:center;gap:8px;font-size:14px}
+summary{cursor:pointer}
+details.card summary{font-size:15px}
+
+/* ===== דיאלוגים, תגיות וטיימרים ===== */
+.modal-bg{position:fixed;inset:0;background:rgba(24,34,28,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.modal{width:min(520px,100%);max-height:90vh;overflow:auto;margin:0;box-shadow:var(--sh-lg);border-radius:var(--rad-lg)}.modal.wide{width:min(760px,100%)}
+.sub-item{display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:start}.sub-item.off{opacity:.45}
+.sub-item input[type=checkbox]{min-height:auto;width:18px;height:18px;margin-top:10px}
+.tag{display:inline-block;font-size:11px;font-weight:500;padding:2px 8px;border-radius:99px;background:var(--a-c);color:var(--a-d)}
+.spec{width:100%;min-height:260px;font-family:inherit;line-height:1.6}
+.seg{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.seg button{background:var(--p);color:var(--t);border:1px solid var(--b);border-radius:var(--rad);padding:6px 12px;min-height:44px;cursor:pointer;font-size:14px;transition:background var(--fast)}
+.seg button:hover{background:var(--p2)}
+.seg.flat{margin-top:0}
+.seg button.on{border-color:var(--a);background:var(--a-c);color:var(--a-d);font-weight:600}
+.tmr{font-variant-numeric:tabular-nums;font-weight:600}.tmr.run{color:var(--g)}
 
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
