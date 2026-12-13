@@ -21,7 +21,7 @@ function arc(r: number, startDeg: number, sweepDeg: number, wedge: boolean) {
 }
 
 /** שעון מחוגים: השעה הנוכחית, ועליו צבועות שעות העבודה וההפסקות של 12 השעות האחרונות */
-export default function AnalogClock({ now, segs }: { now: number; segs: Seg[] }) {
+export default function AnalogClock({ now, segs, plain }: { now: number; segs: Seg[]; plain?: boolean }) {
   const d = new Date(now);
   const h = d.getHours(), m = d.getMinutes(), s = d.getSeconds();
   const hourDeg = ((h % 12) + m / 60) * 30;
@@ -37,7 +37,7 @@ export default function AnalogClock({ now, segs }: { now: number; segs: Seg[] })
   const label = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
   return (
-    <div className="analog">
+    <div className={'analog' + (plain ? ' plain' : '')}>
       <svg viewBox="0 0 220 220" role="img" aria-label={`שעון מחוגים: ${label}. שעות העבודה צבועות בירוק וההפסקות בכתום`}>
         <circle cx={C} cy={C} r="100" className="ac-face" />
         <circle cx={C} cy={C} r="88" className="ac-ring" />
@@ -55,10 +55,12 @@ export default function AnalogClock({ now, segs }: { now: number; segs: Seg[] })
         <circle cx={C} cy={C} r="5" className="ac-pivot" />
         <circle cx={C} cy={C} r="2" fill="#fff" />
       </svg>
-      <div className="legend">
-        <span><i className="lg-w" />שעות עבודה</span>
-        <span><i className="lg-b" />הפסקה</span>
-      </div>
+      {!plain && (
+        <div className="legend">
+          <span><i className="lg-w" />שעות עבודה</span>
+          <span><i className="lg-b" />הפסקה</span>
+        </div>
+      )}
     </div>
   );
 }

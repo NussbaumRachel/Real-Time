@@ -11,6 +11,7 @@ import Requests from './views/Requests';
 import Team from './views/Team';
 import Payroll from './views/Payroll';
 import Admin from './views/Admin';
+import AnalogClock from './views/AnalogClock';
 
 export interface Me { id: string; name: string; email: string; role: 'EMPLOYEE' | 'MANAGER' }
 
@@ -41,22 +42,83 @@ function Login({ onLogin }: { onLogin: (m: Me) => void }) {
     catch (err: any) { setError(err.message); }
     finally { setBusy(false); }
   };
+  const [showPw, setShowPw] = useState(false);
+  const hebrewDate = new Date().toLocaleDateString('he-IL-u-ca-hebrew', { day: 'numeric', month: 'long', year: 'numeric' });
   return (
-    <div className="login card">
-      <div className="brandrow">
-        <div className="mark"><span className="material-symbols-outlined" aria-hidden>schedule</span></div>
-        <div><b>שעון נוכחות</b><small>מרכז קהילתי תורני</small></div>
-      </div>
-      <h1>ברוכים הבאים</h1>
-      <p className="sub">התחברות למערכת</p>
-      <form onSubmit={submit}>
-        <label>אימייל<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoFocus dir="ltr" autoComplete="username" /></label>
-        <label>סיסמה<input type="password" value={password} onChange={e => setPassword(e.target.value)} required dir="ltr" autoComplete="current-password" /></label>
-        {error && <div className="err-msg" role="alert">{error}</div>}
-        <button className="btn" disabled={busy}>{busy ? 'מתחבר…' : 'כניסה'}</button>
-        <small className="muted">איפוס סיסמה מתבצע דרך המנהל.</small>
-      </form>
+    <div className="login-shell">
+      <main className="login-card">
+        <section className="login-form" aria-label="טופס כניסה למערכת שעון נוכחות">
+          <header>
+            <div className="login-top">
+              <div className="brandrow">
+                <div className="mark"><span className="material-symbols-outlined" aria-hidden>schedule</span></div>
+                <div><b>שעון נוכחות</b><small>מרכז קהילתי תורני</small></div>
+              </div>
+              <span className="date-pill"><i aria-hidden />{hebrewDate}</span>
+            </div>
+            <h1>ברוכים הבאים</h1>
+            <p className="sub">הזינו את פרטי העובד כדי להתחיל את יום העבודה.</p>
+          </header>
+          <form onSubmit={submit}>
+            <label>אימייל
+              <span className="field">
+                <span className="material-symbols-outlined" aria-hidden>mail</span>
+                <input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoFocus dir="ltr" autoComplete="username" placeholder="name@example.com" />
+              </span>
+            </label>
+            <label>סיסמה
+              <span className="field">
+                <span className="material-symbols-outlined" aria-hidden>lock</span>
+                <input type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} required dir="ltr" autoComplete="current-password" placeholder="הזינו סיסמה" />
+                <button type="button" className="icon-btn pw-toggle" onClick={() => setShowPw(v => !v)} aria-label={showPw ? 'הסתר סיסמה' : 'הצג סיסמה'}>
+                  <span className="material-symbols-outlined" aria-hidden>{showPw ? 'visibility_off' : 'visibility'}</span>
+                </button>
+              </span>
+            </label>
+            {error && (
+              <div className="err-msg with-icon" role="alert">
+                <span className="material-symbols-outlined" aria-hidden>error</span>{error}
+              </div>
+            )}
+            <button className="btn" disabled={busy}>{busy ? 'מתחבר…' : 'כניסה'}{!busy && <span className="material-symbols-outlined" aria-hidden>arrow_back</span>}</button>
+          </form>
+          <footer>
+            <small>איפוס סיסמה מתבצע דרך המנהל.</small>
+            <small>מערכת שעון נוכחות</small>
+          </footer>
+        </section>
+        <LoginPanel hebrewDate={hebrewDate} />
+      </main>
     </div>
+  );
+}
+
+/** הצד השני של מסך ההתחברות: שעון חי ושני פרטי מידע קצרים */
+function LoginPanel({ hebrewDate }: { hebrewDate: string }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const i = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(i); }, []);
+  const time = new Date(now).toLocaleTimeString('he-IL', { hour12: false });
+  return (
+    <aside className="login-side" aria-label="שעון חי">
+      <svg className="rings" viewBox="0 0 400 400" fill="none" aria-hidden>
+        <circle cx="200" cy="200" r="190" stroke="currentColor" strokeWidth="1" strokeDasharray="6 6" />
+        <circle cx="200" cy="200" r="145" stroke="currentColor" strokeWidth="1" />
+        <circle cx="200" cy="200" r="100" stroke="#b8923a" strokeOpacity="0.22" strokeWidth="1.5" />
+      </svg>
+      <div className="side-top">
+        <span className="status-pill"><i aria-hidden />המערכת פעילה</span>
+        <span className="muted">{hebrewDate}</span>
+      </div>
+      <div className="side-center">
+        <AnalogClock now={now} segs={[]} plain />
+        <div className="digital" dir="ltr">{time}</div>
+        <p className="muted">ניהול נוכחות מדויק, שקוף ונוח לצוות המרכז הקהילתי.</p>
+      </div>
+      <div className="side-cards">
+        <div className="info"><span className="ic g"><span className="material-symbols-outlined" aria-hidden>touch_app</span></span><span><small>דיווח</small><b>בלחיצה אחת</b></span></div>
+        <div className="info"><span className="ic a"><span className="material-symbols-outlined" aria-hidden>verified_user</span></span><span><small>זמן הדיווח</small><b>נקבע בשרת</b></span></div>
+      </div>
+    </aside>
   );
 }
 
