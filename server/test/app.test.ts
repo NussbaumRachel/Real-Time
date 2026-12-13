@@ -790,3 +790,59 @@ describe('הצעת עובד מתאים בעזרת AI', () => {
     await expect(createClaudeAssigneeSuggester(reply('E7', []))({ task, candidates })).rejects.toMatchObject({ status: 502 });
   });
 });
+
+describe('דוח זמן על משימות', () => {
+  async function withEntries() {
+    const s = await setup();
+    const m = await s.login('m@test.com');
+    const a = await s.login('e@test.com');
+    const project = (await m.post('/api/projects').send({ name: 'גמ"ח', spec: 'x' }).expect(201)).body;
+    const t1 = (await a.post('/api/tasks').send({ title: 'מסך הזמנות', projectId: project.id, estimateMin: 60 }).expect(201)).body;
+    const t2 = (await m.post('/api/tasks').send({ title: 'תיקון באג' }).expect(201)).body;
+    const add = (taskId: string, emp: string, start: string, end: string | null) =>
+      s.db.run('INSERT INTO task_time_entries(id,task_id,employee_id,start_at,end_at) VALUES(?,?,?,?,?)', [newId(), taskId, emp, start, end]);
+    const at = (day: string, hm: string) => localToUtc(day, hm).toISOString();
+    add(t1.id, s.empId, at('2026-12-06', '09:00'), at('2026-12-06', '10:30')); // 1.5 ש׳
+    add(t1.id, s.empId, at('2026-12-07', '23:00'), at('2026-12-08', '01:00')); // חוצה חצות: שעה בכל יום
+    add(t2.id, s.managerId, at('2026-12-07', '12:00'), at('2026-12-07', '12:30'));
+    add(t1.id, s.empId, at('2026-11-30', '09:00'), at('2026-11-30', '09:30')); // לפני הטווח
+    return { ...s, m, a, t1, t2, project };
+  }
+
+  it('סוכם לפי משימה ועובד, וחותך רשומות בגבולות הטווח', async () => {
+    const { m, t1, t2, project } = await withEntries();
+    const r = (await m.get('/api/reports/task-time?from=2026-12-06&to=2026-12-07').expect(200)).body.rows;
+    const row1 = r.find((x: any) => x.taskId === t1.id);
+    expect(row1).toMatchObject({ seconds: 2.5 * 3600, projectName: 'גמ"ח', employeeName: 'דוד בדיקה', estimateMin: 60, taskTotalSec: 4 * 3600 });
+    expect(r.find((x: any) => x.taskId === t2.id).seconds).toBe(1800);
+    const byProject = (await m.get(`/api/reports/task-time?from=2026-12-01&to=2026-12-31&projectId=${project.id}`).expect(200)).body.rows;
+    expect(byProject.map((x: any) => x.taskId)).toEqual([t1.id]);
+    const none = (await m.get('/api/reports/task-time?from=2026-12-01&to=2026-12-31&projectId=none').expect(200)).body.rows;
+    expect(none.map((x: any) => x.taskId)).toEqual([t2.id]);
+  });
+
+  it('עובד רואה רק את הזמן שלו, גם אם ביקש עובד אחר', async () => {
+    const { a, managerId, t1 } = await withEntries();
+    const r = (await a.get(`/api/reports/task-time?from=2026-12-01&to=2026-12-31&employeeId=${managerId}`).expect(200)).body.rows;
+    expect(r.map((x: any) => x.taskId)).toEqual([t1.id]);
+  });
+
+  it('ייצוא לאקסל עם גיליונות לפי פרויקט, עובד ומשימה', async () => {
+    const { m } = await withEntries();
+    const r = await m.get('/api/reports/task-time?from=2026-12-01&to=2026-12-31&format=xlsx')
+      .buffer(true).parse((res, cb) => { const d: Buffer[] = []; res.on('data', c => d.push(c)); res.on('end', () => cb(null, Buffer.concat(d))); })
+      .expect(200);
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(r.body);
+    expect(wb.worksheets.map(w => w.name)).toEqual(['לפי פרויקט', 'לפי עובד', 'לפי משימה', 'פירוט']);
+    const task = wb.getWorksheet('לפי משימה')!.getRow(2).values as any[];
+    // מסך הזמנות: 3.5 ש׳ בדצמבר, 4 מאז ומעולם, הערכה 1, חריגה 3
+    expect(task.slice(1)).toEqual(['מסך הזמנות', 'גמ"ח', '', 'לביצוע', 3.5, 4, 1, 3]);
+  }, 20_000);
+
+  it('טווח הפוך נדחה', async () => {
+    const { m } = await withEntries();
+    await m.get('/api/reports/task-time?from=2026-12-07&to=2026-12-06').expect(400);
+  });
+});

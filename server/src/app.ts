@@ -13,6 +13,7 @@ import { getSettings, saveSettings, Settings } from './services/settings';
 import { dayInfo } from './services/calendar';
 import { Splitter, SplitError } from './services/aiSplit';
 import { AssigneeSuggester, Candidate } from './services/aiAssign';
+import { taskTimeReport, TaskTimeRow } from './services/taskReport';
 import { applyStopDecisions, entrySeconds, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
@@ -765,6 +766,53 @@ export function createApp(cfg: AppConfig) {
       };
     });
   }
+  // ---------- דוח זמן על משימות ----------
+  // עובד רואה רק את הזמן שלו; מנהל רואה את כולם ויכול לסנן לפי עובד ופרויקט.
+  api.get('/reports/task-time', async (req, res) => {
+    const q = rangeQ
+      .extend({ projectId: z.string().optional(), format: z.enum(['json', 'xlsx']).default('json') })
+      .parse(req.query);
+    if (q.from > q.to) throw new HttpError(400, 'תאריך ההתחלה אחרי תאריך הסיום.');
+    const employeeId = me(res).role === 'MANAGER' ? q.employeeId || undefined : me(res).id;
+    const rows = taskTimeReport(db, { from: q.from, to: q.to, employeeId, projectId: q.projectId || undefined });
+    // הזמן הכולל שנמדד על כל משימה מאז ומעולם, להשוואה מול ההערכה
+    const allTime = taskTimeSummary(db, [...new Set(rows.map(r => r.taskId))], me(res).id);
+    const totalSec = (id: string) => allTime.get(id)?.trackedSec ?? 0;
+    if (q.format === 'json') return void res.json({ rows: rows.map(r => ({ ...r, taskTotalSec: totalSec(r.taskId) })) });
+    await sendTaskTimeXlsx(res, `task-time-${q.from}_${q.to}`, rows, totalSec);
+  });
+  async function sendTaskTimeXlsx(res: Response, name: string, rows: TaskTimeRow[], totalSec: (taskId: string) => number) {
+    const h = (sec: number) => Math.round((sec / 3600) * 100) / 100;
+    const group = (key: (r: TaskTimeRow) => string) => {
+      const m = new Map<string, TaskTimeRow[]>();
+      rows.forEach(r => m.set(key(r), [...(m.get(key(r)) ?? []), r]));
+      return [...m.entries()].map(([k, rs]) => ({ k, rs, sec: rs.reduce((s, r) => s + r.seconds, 0) })).sort((a, b) => b.sec - a.sec);
+    };
+    const wb = new ExcelJS.Workbook();
+    const sheet = (title: string, header: string[], data: (string | number | null)[][]) => {
+      const ws = wb.addWorksheet(title, { views: [{ rightToLeft: true }] });
+      ws.addRow(header).font = { bold: true };
+      data.forEach(r => ws.addRow(r));
+      ws.columns.forEach((c, i) => { c.width = i === 0 ? 34 : 16; });
+    };
+    sheet('לפי פרויקט', ['פרויקט', 'שעות', 'משימות', 'עובדים'],
+      group(r => r.projectName ?? 'ללא פרויקט').map(g => [g.k, h(g.sec), new Set(g.rs.map(r => r.taskId)).size, new Set(g.rs.map(r => r.employeeId)).size]));
+    sheet('לפי עובד', ['עובד', 'שעות', 'משימות'],
+      group(r => r.employeeName).map(g => [g.k, h(g.sec), new Set(g.rs.map(r => r.taskId)).size]));
+    sheet('לפי משימה', ['משימה', 'פרויקט', 'משימת־אב', 'סטטוס', 'שעות בטווח', 'שעות מאז ומעולם', 'הערכה (שעות)', 'חריגה (שעות)'],
+      group(r => r.taskId).map(g => {
+        const t = g.rs[0];
+        const est = t.estimateMin ? Math.round((t.estimateMin / 60) * 100) / 100 : null;
+        const all = h(totalSec(t.taskId));
+        return [t.title, t.projectName ?? '', t.parentTitle ?? '', ({ TODO: 'לביצוע', DOING: 'בתהליך', DONE: 'הושלם' } as Record<string, string>)[t.status] ?? t.status,
+          h(g.sec), all, est, est !== null && all > est ? Math.round((all - est) * 100) / 100 : null];
+      }));
+    sheet('פירוט', ['משימה', 'פרויקט', 'עובד', 'שעות'], rows.map(r => [r.title, r.projectName ?? '', r.employeeName, h(r.seconds)]));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}.xlsx"`);
+    res.send(Buffer.from(await wb.xlsx.writeBuffer()));
+  }
+
   async function sendXlsx(res: Response, name: string, header: string[], rows: (string | number)[][]) {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('דוח', { views: [{ rightToLeft: true }] });

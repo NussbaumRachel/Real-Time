@@ -7,6 +7,7 @@ import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
 import Projects from './views/Projects';
 import Reports from './views/Reports';
+import TaskTimeReport from './views/TaskTimeReport';
 import Requests from './views/Requests';
 import Team from './views/Team';
 import Payroll from './views/Payroll';
@@ -23,6 +24,7 @@ const TABS = [
   { id: 'tasks', label: 'משימות', icon: 'task_alt', all: true },
   { id: 'projects', label: 'פרויקטים', icon: 'folder_open', all: true },
   { id: 'reports', label: 'דוחות', icon: 'bar_chart', all: true },
+  { id: 'task-time', label: 'זמן משימות', icon: 'timer', all: true },
   { id: 'requests', label: 'בקשות', icon: 'event_note', all: true },
   { id: 'team', label: 'דשבורד צוות', icon: 'groups', all: false },
   { id: 'payroll', label: 'שכר', icon: 'payments', all: false },
@@ -154,7 +156,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   };
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
   return (
     <>
       <aside>
