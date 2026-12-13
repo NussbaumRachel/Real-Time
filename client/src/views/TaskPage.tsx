@@ -3,6 +3,7 @@ import { api } from '../api';
 import { fmtHMS, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
+import SubtaskProgress from './Progress';
 
 const COLS = [['TODO', 'לביצוע'], ['DOING', 'בתהליך'], ['DONE', 'הושלם']] as const;
 const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
@@ -19,11 +20,14 @@ const stamp = (iso: string) =>
  * דף עריכת משימה: פרטי המשימה (למי שמותר לערוך), וצ'אט פנימי של העובדים על המשימה.
  * בצ'אט אפשר לכתוב הערה לכולם, או לכוון שאלה לעובד מסוים: הוא יקבל חלונית קופצת עם שם המשימה והשאלה.
  */
-export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; taskId: string; onBack: () => void; onChanged: () => void }) {
+export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: {
+  me: Me; taskId: string; onBack: () => void; onChanged: () => void; onOpenTask?: (id: string) => void;
+}) {
   const notify = useToast();
   const isM = me.role === 'MANAGER';
   const { data: task, error, reload, setData: setTask } = useLoad<any>(() => api(`/tasks/${taskId}`), [taskId]);
   const { data: comments, setData: setComments, reload: reloadComments } = useLoad<TaskComment[]>(() => api(`/tasks/${taskId}/comments`), [taskId]);
+  const { data: subtasks } = useLoad<any[]>(() => api(`/tasks/${taskId}/subtasks`), [taskId]);
   const { data: colleagues } = useLoad<{ id: string; name: string }[]>(() => api('/colleagues'), []);
   const { data: projects } = useLoad<any[]>(() => api('/projects'), []);
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
@@ -153,6 +157,26 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
             <div className="btns">
               <button className="btn sm go" disabled={!dirty || busy}>{busy ? 'שומר…' : 'שמירה'}</button>
               {dirty && <button type="button" className="btn sm gh" onClick={() => setForm(null)}>ביטול שינויים</button>}
+            </div>
+          )}
+          {task.parentId && (
+            <p className="muted sub-of">↳ תת־משימה של{' '}
+              {onOpenTask ? <button type="button" className="link" onClick={() => onOpenTask(task.parentId)}>{task.parentTitle}</button> : task.parentTitle}
+            </p>
+          )}
+          {subtasks && subtasks.length > 0 && (
+            <div className="subtasks">
+              <h4>תתי־משימות</h4>
+              {task.subtasks && <SubtaskProgress {...task.subtasks} />}
+              <ul>
+                {subtasks.map(s => (
+                  <li key={s.id} className={s.status === 'DONE' ? 'done' : ''}>
+                    <span aria-hidden>{s.status === 'DONE' ? '✔' : s.status === 'DOING' ? '◐' : '○'}</span>
+                    {onOpenTask ? <button type="button" className="link" onClick={() => onOpenTask(s.id)}>{s.title}</button> : s.title}
+                    <span className="muted">{s.open ? '🙋 פתוחה' : s.assigneeName}{s.trackedSec > 0 && ` · ⏱ ${fmtHMS(s.trackedSec)}`}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </form>

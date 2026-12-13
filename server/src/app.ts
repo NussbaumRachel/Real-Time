@@ -38,7 +38,9 @@ const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינ
 const SPEC_MAX = 100_000;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
-const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title FROM tasks t
+const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title,
+  (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id) sub_total,
+  (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id AND s.status='DONE') sub_done FROM tasks t
   LEFT JOIN employees a ON a.id=t.assignee_id LEFT JOIN employees c ON c.id=t.created_by_id
   LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN tasks par ON par.id=t.parent_id`;
 
@@ -311,6 +313,7 @@ export function createApp(cfg: AppConfig) {
       dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, open: !t.assignee_id,
       claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
       projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
+      subtasks: t.sub_total ? { total: t.sub_total as number, done: t.sub_done as number } : null,
     };
   }
   const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
@@ -353,6 +356,20 @@ export function createApp(cfg: AppConfig) {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
     if (!t || !canSeeTask(t, me(res))) throw new HttpError(404, 'המשימה לא נמצאה.');
     return t;
+  };
+  /** תתי־המשימות של משימה, עם הזמן שהושקע בכל אחת */
+  api.get('/tasks/:id/subtasks', (req, res) => {
+    const t = visibleTask(String(req.params.id), res);
+    res.json(withTime(db.all(`${TASK_SELECT} WHERE t.parent_id=? ORDER BY t.created_at, t.rowid`, [t.id]), me(res).id));
+  });
+  /**
+   * כשתת־המשימה האחרונה הושלמה: מי שאחראי על משימת־האב (ואם היא פתוחה, מי שהעלה אותה)
+   * מקבל הצעה לסמן גם אותה כהושלמה. לא סוגרים אוטומטית, כי לפעמים נשאר עוד משהו לעשות.
+   */
+  const notifyIfSubtasksDone = (parentId: string) => {
+    const p = db.get(`${TASK_SELECT} WHERE t.id=?`, [parentId]);
+    if (!p || p.status === 'DONE' || !p.sub_total || p.sub_done !== p.sub_total) return;
+    cfg.io?.to(`user:${p.assignee_id ?? p.created_by_id}`).emit('task:subtasks-done', { taskId: p.id, title: p.title, total: p.sub_total });
   };
   api.get('/tasks/:id', (req, res) => {
     visibleTask(String(req.params.id), res);
@@ -438,6 +455,7 @@ export function createApp(cfg: AppConfig) {
       audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
       emitTask(assignee ? 'task:claimed' : 'task:open', out);
     }
+    if (b.status === 'DONE' && t.status !== 'DONE' && t.parent_id) notifyIfSubtasksDone(t.parent_id);
     res.json(out);
   });
   api.post('/tasks/:id/claim', (req, res) => {

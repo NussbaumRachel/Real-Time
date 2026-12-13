@@ -4,6 +4,7 @@ import { fmtHMS, today, useLoad, useSocketEvent } from '../util';
 import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
 import SplitDialog from './SplitDialog';
 import TaskPage from './TaskPage';
+import SubtaskProgress from './Progress';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
@@ -126,11 +127,16 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   const splitBtn = (t: any) => canSplit(t) && (
     <button className="btn sm gh" onClick={() => setSplitting(t)} title="פירוק לתתי־משימות בעזרת AI לפי אפיון הפרויקט">✨ פרק</button>
   );
-  const meta = (t: any) => (t.projectName || t.parentTitle) && (
-    <div className="row start">
-      {t.projectName && <span className="tag">📁 {t.projectName}</span>}
-      {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
-    </div>
+  const meta = (t: any) => (t.projectName || t.parentTitle || t.subtasks) && (
+    <>
+      {(t.projectName || t.parentTitle) && (
+        <div className="row start">
+          {t.projectName && <span className="tag">📁 {t.projectName}</span>}
+          {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
+        </div>
+      )}
+      {t.subtasks && <SubtaskProgress {...t.subtasks} />}
+    </>
   );
   // לחיצה על המשימה (לא על כפתור או בורר שבתוכה) פותחת את דף המשימה
   const openCard = (e: MouseEvent, t: any) => {
@@ -138,7 +144,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   };
   const dueTag = (t: any) => t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>;
 
-  if (editingId) return <TaskPage me={me} taskId={editingId} onBack={() => { setEditingId(null); reload(); }} onChanged={reload} />;
+  if (editingId) return <TaskPage key={editingId} me={me} taskId={editingId} onBack={() => { setEditingId(null); reload(); }} onChanged={reload} onOpenTask={setEditingId} />;
   if (error) return <p className="err-msg" role="alert">{error}</p>;
   const day = today();
   const shown = tasks?.filter(t => matches(t, f, day)) ?? [];

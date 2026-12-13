@@ -689,3 +689,35 @@ describe('הערות ושאלות על משימה', () => {
     expect(names).not.toContain('דוד בדיקה');
   });
 });
+
+/** Socket.IO מזויף שרושם לאן נשלח כל אירוע */
+function fakeIo() {
+  const sent: { room: string; event: string; payload: any }[] = [];
+  const io = { to: (room: string) => ({ emit: (event: string, payload: any) => { sent.push({ room, event, payload }); return true; } }) } as any;
+  return { io, sent };
+}
+
+describe('התקדמות משימת־אב', () => {
+  it('ספירת תתי־משימות, רשימה, והצעה לסגור את האב כשהאחרונה הושלמה', async () => {
+    const { io, sent } = fakeIo();
+    const { login, empId } = await setup({ io });
+    const a = await login('e@test.com');
+    const parent = (await a.post('/api/tasks').send({ title: 'אב' }).expect(201)).body;
+    expect(parent.subtasks).toBeNull();
+    const subs = (await a.post(`/api/tasks/${parent.id}/subtasks`).send({
+      items: [{ title: 'א', target: 'me' }, { title: 'ב', target: 'me' }],
+    }).expect(201)).body;
+    expect((await a.get(`/api/tasks/${parent.id}`).expect(200)).body.subtasks).toEqual({ total: 2, done: 0 });
+    expect((await a.get(`/api/tasks/${parent.id}/subtasks`).expect(200)).body.map((s: any) => s.title)).toEqual(['א', 'ב']);
+
+    await a.patch(`/api/tasks/${subs[0].id}`).send({ status: 'DONE' }).expect(200);
+    expect((await a.get(`/api/tasks/${parent.id}`).expect(200)).body.subtasks).toEqual({ total: 2, done: 1 });
+    expect(sent.filter(s => s.event === 'task:subtasks-done')).toHaveLength(0);
+
+    await a.patch(`/api/tasks/${subs[1].id}`).send({ status: 'DONE' }).expect(200);
+    const done = sent.filter(s => s.event === 'task:subtasks-done');
+    expect(done).toEqual([{ room: `user:${empId}`, event: 'task:subtasks-done', payload: { taskId: parent.id, title: 'אב', total: 2 } }]);
+    // האב עצמו לא נסגר אוטומטית
+    expect((await a.get(`/api/tasks/${parent.id}`).expect(200)).body.status).toBe('TODO');
+  });
+});
