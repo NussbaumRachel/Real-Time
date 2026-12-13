@@ -34,8 +34,8 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
     <>
       <h1>משימות</h1>
       <p className="sub">{isM ? 'כל משימות הצוות. אפשר להקצות, להעביר ולהקפיץ.' : 'המשימות שלך.'}</p>
-      <form className="card row2" onSubmit={add} style={{ alignItems: 'flex-end' }}>
-        <label style={{ flex: 1, minWidth: 200 }}>משימה חדשה<input value={title} onChange={e => setTitle(e.target.value)} required maxLength={200} /></label>
+      <form className="card row2" onSubmit={add}>
+        <label className="grow">משימה חדשה<input value={title} onChange={e => setTitle(e.target.value)} required maxLength={200} /></label>
         <label>תאריך יעד<input type="date" value={due} onChange={e => setDue(e.target.value)} /></label>
         <label>עדיפות<select value={prio} onChange={e => setPrio(+e.target.value)}>{[1, 2, 3].map(p => <option key={p} value={p}>{PRIO[p]}</option>)}</select></label>
         {isM && <label>אחראי<select value={assignee} onChange={e => setAssignee(e.target.value)}>{emps?.filter(e => e.active).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>}

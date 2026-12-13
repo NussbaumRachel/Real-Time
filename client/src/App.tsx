@@ -14,15 +14,17 @@ import Admin from './views/Admin';
 export interface Me { id: string; name: string; email: string; role: 'EMPLOYEE' | 'MANAGER' }
 
 const TABS = [
-  { id: 'clock', label: 'שעון', icon: '⏱', all: true },
-  { id: 'me', label: 'הדשבורד שלי', icon: '📊', all: true },
-  { id: 'tasks', label: 'משימות', icon: '✅', all: true },
-  { id: 'reports', label: 'דוחות', icon: '📅', all: true },
-  { id: 'requests', label: 'בקשות', icon: '📨', all: true },
-  { id: 'team', label: 'דשבורד צוות', icon: '👥', all: false },
-  { id: 'payroll', label: 'שכר', icon: '💰', all: false },
-  { id: 'admin', label: 'ניהול', icon: '⚙️', all: false },
+  { id: 'clock', label: 'שעון', icon: 'schedule', all: true },
+  { id: 'me', label: 'הדשבורד שלי', icon: 'summarize', all: true },
+  { id: 'tasks', label: 'משימות', icon: 'task_alt', all: true },
+  { id: 'reports', label: 'דוחות', icon: 'bar_chart', all: true },
+  { id: 'requests', label: 'בקשות', icon: 'event_note', all: true },
+  { id: 'team', label: 'דשבורד צוות', icon: 'groups', all: false },
+  { id: 'payroll', label: 'שכר', icon: 'payments', all: false },
+  { id: 'admin', label: 'ניהול', icon: 'admin_panel_settings', all: false },
 ] as const;
+
+const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('');
 
 function Login({ onLogin }: { onLogin: (m: Me) => void }) {
   const [email, setEmail] = useState('');
@@ -39,7 +41,11 @@ function Login({ onLogin }: { onLogin: (m: Me) => void }) {
   };
   return (
     <div className="login card">
-      <h1>⏱ שעון נוכחות</h1>
+      <div className="brandrow">
+        <div className="mark"><span className="material-symbols-outlined" aria-hidden>schedule</span></div>
+        <div><b>שעון נוכחות</b><small>מרכז קהילתי תורני</small></div>
+      </div>
+      <h1>ברוכים הבאים</h1>
       <p className="sub">התחברות למערכת</p>
       <form onSubmit={submit}>
         <label>אימייל<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoFocus dir="ltr" autoComplete="username" /></label>
@@ -68,16 +74,24 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   return (
     <>
       <aside>
-        <div className="logo">⏱ שעון נוכחות</div>
+        <div className="logo">
+          <div className="mark"><span className="material-symbols-outlined" aria-hidden>schedule</span></div>
+          <div className="brand"><b>שעון נוכחות</b><small>מרכז קהילתי תורני</small></div>
+        </div>
         <nav aria-label="ניווט ראשי">
           {tabs.map(t => (
             <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined} title={t.label}>
-              <span aria-hidden>{t.icon}</span><span className="l">{t.label}</span>
+              <span className="material-symbols-outlined" aria-hidden>{t.icon}</span><span className="l">{t.label}</span>
             </button>
           ))}
         </nav>
-        <div className="who"><b>{me.name}</b><span>{isManager ? 'מנהל' : 'עובד'}</span>
-          <button className="btn sm gh" style={{ marginTop: 8, width: '100%' }} onClick={onLogout}>יציאה</button></div>
+        <div className="who">
+          <div className="avatar" aria-hidden>{initials(me.name)}</div>
+          <div className="who-info"><b>{me.name}</b><span>{isManager ? 'מנהל' : 'עובד'}</span></div>
+          <button className="icon-btn" onClick={onLogout} title="התנתקות" aria-label="התנתקות מהמערכת">
+            <span className="material-symbols-outlined flip" aria-hidden>logout</span>
+          </button>
+        </div>
       </aside>
       <main><View me={me} stamp={stamp} /></main>
     </>
@@ -90,7 +104,7 @@ export default function App() {
   const logout = async () => { await api('/auth/logout', { method: 'POST', body: {} }).catch(() => {}); closeSocket(); setMe(null); };
   return (
     <ToastProvider>
-      {me === undefined ? <p className="muted" style={{ margin: 'auto' }}>טוען…</p> : me ? <Shell me={me} onLogout={logout} /> : <Login onLogin={setMe} />}
+      {me === undefined ? <p className="muted center-msg">טוען…</p> : me ? <Shell me={me} onLogout={logout} /> : <Login onLogin={setMe} />}
     </ToastProvider>
   );
 }

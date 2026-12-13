@@ -41,7 +41,7 @@ export default function Requests({ me, stamp }: { me: Me; stamp: number }) {
           <label>כניסה<input type="time" value={start} onChange={e => setStart(e.target.value)} required /></label>
           <label>יציאה<input type="time" value={end} onChange={e => setEnd(e.target.value)} required /></label>
         </>}
-        <label style={{ flex: 1, minWidth: 180 }}>הערה<input value={note} onChange={e => setNote(e.target.value)} maxLength={1000} /></label>
+        <label className="grow">הערה<input value={note} onChange={e => setNote(e.target.value)} maxLength={1000} /></label>
         <button className="btn sm">שליחה</button>
       </form>
       <div className="card tablewrap">

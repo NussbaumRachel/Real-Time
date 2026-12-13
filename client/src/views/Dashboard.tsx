@@ -11,7 +11,7 @@ export default function Dashboard({ stamp }: { stamp: number }) {
     <>
       <h1>הדשבורד שלי</h1>
       <p className="sub">מה שאתה רואה כאן הוא מה שהמנהל רואה עליך.</p>
-      <div className="grid g4" style={{ marginBottom: 16 }}>
+      <div className="grid g4 mb">
         <div className="card kpi"><h3>שעות השבוע</h3><b>{hours(d.weekHours)}</b><small className={diff >= 0 ? 'up' : 'dn'}>{diff >= 0 ? '▲' : '▼'} {hours(Math.abs(diff))} מול שבוע קודם</small></div>
         <div className="card kpi"><h3>סך שעות החודש</h3><b>{hours(d.monthHours)}</b><small>יעד שבועי: {d.weeklyTargetHours}</small></div>
         <div className="card kpi"><h3>ממוצע יומי</h3><b>{hours(d.avgDailyHours)}</b><small>בימי עבודה</small></div>

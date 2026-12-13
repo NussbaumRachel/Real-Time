@@ -4,7 +4,7 @@ import { DAY_NAMES, hours, thisMonth, timeOf, useLoad } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
-const LEGEND: [string, string, string][] = [['absent', 'היעדרות', 'var(--r)'], ['h0_4', 'עד 4', 'var(--o)'], ['h4_7', '4–7', 'var(--a)'], ['h7_9', '7–9', 'var(--g)'], ['h9plus', '9+', 'var(--a2)']];
+const LEGEND: [string, string, string][] = [['absent', 'היעדרות', 'var(--r)'], ['h0_4', 'עד 4', 'var(--o)'], ['h4_7', '4–7', 'var(--a2)'], ['h7_9', '7–9', 'var(--g)'], ['h9plus', '9+', 'var(--a)']];
 const shiftMonth = (m: string, d: number) => { const [y, mo] = m.split('-').map(Number); const x = new Date(Date.UTC(y, mo - 1 + d, 1)); return x.toISOString().slice(0, 7); };
 const lastDay = (m: string) => { const [y, mo] = m.split('-').map(Number); return `${m}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`; };
 
@@ -60,13 +60,13 @@ export default function Reports({ me }: { me: Me }) {
           </div>
           <div className="legend">{LEGEND.map(([k, l, c]) => <span key={k}><i style={{ background: c }} />{l}</span>)}<span><i style={{ background: 'var(--b)' }} />שבת/חג</span></div>
           {sel && (
-            <div style={{ marginTop: 16 }}>
+            <div className="mt">
               <h3>{sel} {dayRow?.hebrewDate} · {hours(dayRow?.hours ?? 0)} שעות</h3>
               {dayShifts?.length === 0 && <p className="muted">אין דיווחים ביום זה.</p>}
               {dayShifts?.map(s => (
                 <p key={s.id}>כניסה {timeOf(s.startAt)} · יציאה {s.endAt ? timeOf(s.endAt) : 'פתוחה'} · הפסקות {Math.round(s.breakSec / 60)} דק׳
-                  {s.needsFix && <span className="pill pr" style={{ marginInlineStart: 8 }}>דורשת תיקון</span>}
-                  {s.location === 'HOME' && <span className="pill pb" style={{ marginInlineStart: 8 }}>מהבית</span>}</p>
+                  {s.needsFix && <span className="pill pr ms">דורשת תיקון</span>}
+                  {s.location === 'HOME' && <span className="pill pb ms">מהבית</span>}</p>
               ))}
             </div>
           )}
@@ -74,7 +74,7 @@ export default function Reports({ me }: { me: Me }) {
       )}
       {cal && view === 'table' && (
         <div className="card tablewrap">
-          <div className="grid g4" style={{ marginBottom: 16 }}>
+          <div className="grid g4 mb">
             <div className="kpi"><small>ימי עבודה</small><b>{worked.length}</b></div>
             <div className="kpi"><small>סך שעות</small><b>{hours(total)}</b></div>
             <div className="kpi"><small>ממוצע יומי</small><b>{worked.length ? hours(total / worked.length) : '0.0'}</b></div>

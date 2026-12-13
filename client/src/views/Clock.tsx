@@ -62,8 +62,8 @@ export default function Clock({ stamp }: { stamp: number }) {
         <div className="btns">
           {s.state === 'OFF' && <>
             <button className="btn go" disabled={busy} onClick={() => act('in')}>התחלת עבודה</button>
-            <label style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <input type="checkbox" checked={home} onChange={e => setHome(e.target.checked)} style={{ minHeight: 0 }} /> עבודה מהבית
+            <label className="inline">
+              <input type="checkbox" checked={home} onChange={e => setHome(e.target.checked)} /> עבודה מהבית
             </label>
           </>}
           {s.state === 'WORKING' && <>

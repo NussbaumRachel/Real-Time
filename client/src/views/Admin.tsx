@@ -46,7 +46,7 @@ export default function Admin({ me }: { me: Me }) {
             </tr>
           ))}</tbody>
         </table>
-        <form className="row2" onSubmit={add} style={{ marginTop: 16 }}>
+        <form className="row2 mt" onSubmit={add}>
           <label>שם<input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required /></label>
           <label>אימייל<input type="email" dir="ltr" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} required /></label>
           <label>סיסמה ראשונית<input type="password" dir="ltr" minLength={8} value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} required /></label>
@@ -59,10 +59,10 @@ export default function Admin({ me }: { me: Me }) {
       {settings && <form className="card" onSubmit={saveSettings}><h3>הגדרות</h3>
         <div className="grid g3">{SET_LABELS.map(([k, label, kind]) => (
           <label key={k}>{label}{kind === 'bool'
-            ? <input type="checkbox" checked={settings[k]} onChange={e => setSettings({ ...settings, [k]: e.target.checked })} style={{ minHeight: 0, width: 20 }} />
+            ? <input type="checkbox" checked={settings[k]} onChange={e => setSettings({ ...settings, [k]: e.target.checked })} />
             : <input type={kind === 'number' ? 'number' : 'time'} step="any" value={settings[k]} onChange={e => setSettings({ ...settings, [k]: kind === 'number' ? +e.target.value : e.target.value })} />}</label>
         ))}</div>
-        <button className="btn sm" style={{ marginTop: 14 }}>שמירה</button>
+        <button className="btn sm mt">שמירה</button>
       </form>}
       <div className="card tablewrap"><h3>יומן ביקורת (אחרונים)</h3>
         <table><thead><tr><th>זמן</th><th>ישות</th><th>פעולה</th><th>לפני</th><th>אחרי</th></tr></thead>

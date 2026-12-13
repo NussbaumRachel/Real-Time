@@ -21,7 +21,7 @@ export default function Team({ stamp }: { stamp: number }) {
     <>
       <h1>דשבורד צוות</h1>
       <p className="sub">מתעדכן בזמן אמת, בלי רענון.</p>
-      {t && <div className="grid g4" style={{ marginBottom: 16 }}>
+      {t && <div className="grid g4 mb">
         <div className="card kpi"><h3>בעבודה</h3><b className="up">{t.counts.WORKING}</b></div>
         <div className="card kpi"><h3>בהפסקה</h3><b>{t.counts.ON_BREAK}</b></div>
         <div className="card kpi"><h3>לא במשמרת</h3><b>{t.counts.OFF}</b></div>
