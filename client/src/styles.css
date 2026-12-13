@@ -336,3 +336,9 @@ blockquote.question{margin:8px 0;padding:10px 14px;border-inline-start:4px solid
 .est{font-size:12px;color:var(--m)}.est.over{color:var(--r);font-weight:600}
 label.inline{flex-direction:row;align-items:center;gap:6px;white-space:nowrap}
 input.num{width:90px}
+
+/* הצעת עובד מה-AI */
+.advice{position:relative;background:var(--a2-c);border:1px solid var(--a2);border-radius:var(--rad-md,12px);padding:12px 14px;margin:4px 0 12px;display:flex;flex-direction:column;gap:10px}
+.advice-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.advice-row p{margin:2px 0 0;font-size:13px}
+.advice .close{position:absolute;top:8px;left:10px;color:var(--m)}

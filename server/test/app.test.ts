@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { DB, newId } from '../src/db';
 import { AppConfig, createApp } from '../src/app';
 import { createClaudeSplitter, SplitInput } from '../src/services/aiSplit';
+import { AssignInput, createClaudeAssigneeSuggester } from '../src/services/aiAssign';
 import { computePay, splitDay } from '../src/services/payroll';
 import { DEFAULT_SETTINGS } from '../src/services/settings';
 import { applyAction, autoCloseStale, shiftTotals } from '../src/services/clock';
@@ -739,5 +740,53 @@ describe('הערכת זמן מול זמן בפועל', () => {
   it('עיגול הערכת ה-AI', async () => {
     const { roundEstimate } = await import('../src/services/aiSplit');
     expect([roundEstimate(0), roundEstimate(92), roundEstimate(1e9), roundEstimate(NaN)]).toEqual([5, 90, 6000, 60]);
+  });
+});
+
+describe('הצעת עובד מתאים בעזרת AI', () => {
+  it('שולחת ל-AI עומס, ניסיון וחופשות, ומחזירה הצעה עם שמות', async () => {
+    let got: AssignInput | undefined;
+    const assigner = async (input: AssignInput) => {
+      got = input;
+      const david = input.candidates.find(c => c.name === 'דוד בדיקה')!;
+      return { best: { employeeId: david.id, reason: 'עשה משימה דומה' }, alternatives: [] };
+    };
+    const { login, empId, db } = await setup({ assigner });
+    const m = await login('m@test.com');
+    const a = await login('e@test.com');
+    const done = (await a.post('/api/tasks').send({ title: 'מסך הזמנות' }).expect(201)).body;
+    await a.patch(`/api/tasks/${done.id}`).send({ status: 'DONE' }).expect(200);
+    await a.post('/api/tasks').send({ title: 'פתוחה', estimateMin: 90 }).expect(201);
+    db.run(`INSERT INTO requests(id,employee_id,type,from_date,to_date,status,created_at) VALUES('r1',?,'VACATION','2000-01-01','2999-01-01','APPROVED','x')`,
+      [(db.get(`SELECT id FROM employees WHERE email='m@test.com'`)!).id]);
+    const t = (await m.post('/api/tasks').send({ title: 'מסך החזרות', open: true }).expect(201)).body;
+
+    await a.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(403);
+    const r = (await m.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(200)).body;
+    expect(r.best).toEqual({ employeeId: empId, reason: 'עשה משימה דומה', name: 'דוד בדיקה' });
+    const david = got!.candidates.find(c => c.id === empId)!;
+    expect(david).toMatchObject({ openTasks: 1, openEstimateMin: 90, recentDone: ['מסך הזמנות'], away: false });
+    expect(got!.candidates.find(c => c.name === 'מנהל בדיקה')!.away).toBe(true);
+    expect(got!.task.title).toBe('מסך החזרות');
+    // לא שינתה את המשימה
+    expect((await m.get(`/api/tasks/${t.id}`).expect(200)).body.assigneeId).toBeNull();
+  });
+
+  it('בלי מפתח API: הודעה ברורה', async () => {
+    const { login } = await setup({ assigner: null });
+    const m = await login('m@test.com');
+    const t = (await m.post('/api/tasks').send({ title: 'x' }).expect(201)).body;
+    expect((await m.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(503)).body.error).toMatch(/ANTHROPIC_API_KEY/);
+  });
+
+  it('מזהים קצרים ממופים חזרה, ומזהה מומצא נדחה', async () => {
+    const reply = (best: string, alts: string[]) => ({
+      messages: { parse: async () => ({ stop_reason: 'end_turn', parsed_output: { best: { ref: best, reason: ' ניסיון ' }, alternatives: alts.map(r => ({ ref: r, reason: 'r' })) } }) },
+    }) as any;
+    const candidates = ['a', 'b', 'c'].map(id => ({ id, name: id, jobTitle: null, openTasks: 0, openEstimateMin: 0, trackedHours30d: 0, recentDone: [], away: false }));
+    const task = { title: 't', description: null, projectName: null, estimateMin: null };
+    const out = await createClaudeAssigneeSuggester(reply('E2', ['E2', 'E9', 'E3', 'E1']))({ task, candidates });
+    expect(out).toEqual({ best: { employeeId: 'b', reason: 'ניסיון' }, alternatives: [{ employeeId: 'c', reason: 'r' }, { employeeId: 'a', reason: 'r' }] });
+    await expect(createClaudeAssigneeSuggester(reply('E7', []))({ task, candidates })).rejects.toMatchObject({ status: 502 });
   });
 });

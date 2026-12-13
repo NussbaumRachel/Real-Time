@@ -12,7 +12,8 @@ import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
 import { dayInfo } from './services/calendar';
 import { Splitter, SplitError } from './services/aiSplit';
-import { applyStopDecisions, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
+import { AssigneeSuggester, Candidate } from './services/aiAssign';
+import { applyStopDecisions, entrySeconds, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
 export interface AppConfig {
@@ -24,6 +25,8 @@ export interface AppConfig {
   clientDir?: string;
   /** פירוק משימות בעזרת AI. בלי splitter (אין ANTHROPIC_API_KEY) הכפתור מחזיר הודעה שהשירות לא הוגדר. */
   splitter?: Splitter | null;
+  /** הצעת עובד מתאים למשימה בעזרת AI (גם היא דורשת ANTHROPIC_API_KEY) */
+  assigner?: AssigneeSuggester | null;
 }
 type User = { id: string; role: 'EMPLOYEE' | 'MANAGER'; name: string };
 
@@ -561,6 +564,46 @@ export function createApp(cfg: AppConfig) {
     const subtasks = await cfg.splitter({ projectName: project.name, spec: project.spec, title: t.title, description: t.description });
     res.json({ projectId: pid, subtasks });
   });
+  /** מנהל: ה-AI מציע מי מתאים לקחת משימה, לפי ניסיון במשימות דומות, תפקיד ועומס נוכחי. לא משנה כלום בעצמו. */
+  api.post('/tasks/:id/suggest-assignee', manager, splitLimiter, async (req, res) => {
+    const t = db.get(`${TASK_SELECT} WHERE t.id=?`, [req.params.id]);
+    if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.status === 'DONE') throw new HttpError(409, 'המשימה כבר הושלמה.');
+    if (!cfg.assigner) throw new HttpError(503, 'הצעות AI עדיין לא הוגדרו בשרת (חסר ANTHROPIC_API_KEY).');
+    const candidates = buildCandidates();
+    if (!candidates.length) throw new HttpError(400, 'אין עובדים פעילים להציע.');
+    const out = await cfg.assigner({
+      task: { title: t.title, description: t.description, projectName: t.project_name ?? null, estimateMin: t.estimate_min ?? null },
+      candidates,
+    });
+    const name = (id: string) => candidates.find(c => c.id === id)!.name;
+    res.json({
+      best: { ...out.best, name: name(out.best.employeeId) },
+      alternatives: out.alternatives.map(a => ({ ...a, name: name(a.employeeId) })),
+    });
+  });
+  /** תמונת מצב של כל עובד פעיל: עומס, שעות על משימות בחודש האחרון ומשימות שסיים */
+  const buildCandidates = (now = new Date()): Candidate[] => {
+    const today = localDay(now);
+    const since = new Date(now.getTime() - 30 * 86400_000).toISOString();
+    return db.all('SELECT id,name,job_title FROM employees WHERE active=1 ORDER BY name').map(e => {
+      const open = db.get(`SELECT COUNT(*) n, COALESCE(SUM(estimate_min),0) m FROM tasks WHERE assignee_id=? AND status<>'DONE'`, [e.id])!;
+      const tracked = db
+        .all('SELECT * FROM task_time_entries WHERE employee_id=? AND start_at>=?', [e.id, since])
+        .reduce((s, x) => s + entrySeconds(x, now), 0);
+      const recent = db.all(
+        `SELECT t.title, p.name project FROM tasks t LEFT JOIN projects p ON p.id=t.project_id
+         WHERE t.assignee_id=? AND t.status='DONE' ORDER BY COALESCE(t.claimed_at,t.created_at) DESC LIMIT 12`, [e.id]);
+      const away = !!db.get(
+        `SELECT 1 x FROM requests WHERE employee_id=? AND status='APPROVED' AND type IN ('VACATION','SICK') AND from_date<=? AND to_date>=?`,
+        [e.id, today, today]);
+      return {
+        id: e.id, name: e.name, jobTitle: e.job_title ?? null, openTasks: open.n, openEstimateMin: open.m,
+        trackedHours30d: Math.round((tracked / 3600) * 10) / 10,
+        recentDone: recent.map(r => (r.project ? `${r.title} [${r.project}]` : r.title)), away,
+      };
+    });
+  };
   api.post('/tasks/:id/subtasks', (req, res) => {
     const t = splittableTask(String(req.params.id), res);
     // כל תת־משימה הולכת ללוח הפתוח (open) או לאחריות מי שפירק (me)

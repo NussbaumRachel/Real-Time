@@ -38,6 +38,16 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
   const canEdit = !!task && (isM || task.assigneeId === me.id);
   const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; estimateH: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // הצעת עובד מה-AI (מנהל): מציגים הצעה ונימוק, והמנהל מחליט אם לבחור בה
+  type Pick = { employeeId: string; name: string; reason: string };
+  const [advice, setAdvice] = useState<{ best: Pick; alternatives: Pick[] } | null>(null);
+  const [advising, setAdvising] = useState(false);
+  const askAdvice = async () => {
+    setAdvising(true);
+    try { setAdvice(await api(`/tasks/${taskId}/suggest-assignee`, { body: {} })); }
+    catch (err: any) { notify(err.message, true); }
+    finally { setAdvising(false); }
+  };
 
   // ממלאים את הטופס פעם אחת כשהמשימה נטענת
   useEffect(() => {
@@ -165,7 +175,30 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
                   </select>
                 </label>
               )}
+              {isM && task.status !== 'DONE' && (
+                <button type="button" className="btn sm gh" onClick={askAdvice} disabled={advising} title="ה-AI מציע עובד לפי ניסיון במשימות דומות, תפקיד ועומס">
+                  {advising ? 'ה-AI בודק…' : '✨ הצע עובד'}
+                </button>
+              )}
             </div>
+            {advice && (
+              <div className="advice" role="status">
+                {[advice.best, ...advice.alternatives].map((p, i) => (
+                  <div key={p.employeeId} className="advice-row">
+                    <div>
+                      <b>{i === 0 ? '⭐ ' : ''}{p.name}</b>
+                      <p className="muted">{p.reason}</p>
+                    </div>
+                    <button type="button" className={'btn sm ' + (i === 0 ? 'go' : 'gh')} disabled={form.assigneeId === p.employeeId}
+                      onClick={() => set({ assigneeId: p.employeeId })}>
+                      {form.assigneeId === p.employeeId ? 'נבחר ✔' : 'לבחור'}
+                    </button>
+                  </div>
+                ))}
+                <small className="muted">הבחירה נכנסת לשדה "אחראי". כדי לשמור לוחצים "שמירה".</small>
+                <button type="button" className="link close" onClick={() => setAdvice(null)} aria-label="סגירת ההצעה">✕</button>
+              </div>
+            )}
           </fieldset>
           {canEdit && (
             <div className="btns">

@@ -12,6 +12,7 @@ import { autoCloseStale } from './services/clock';
 import { getSettings } from './services/settings';
 import { autoCloseStaleTimers, closeDue } from './services/taskTimer';
 import { createClaudeSplitter } from './services/aiSplit';
+import { createClaudeAssigneeSuggester } from './services/aiAssign';
 
 async function main() {
   const dataDir = process.env.DATA_DIR ?? path.join(import.meta.dirname, '..', 'data');
@@ -32,7 +33,8 @@ async function main() {
   // פירוק משימות בעזרת AI פעיל רק כשהוגדר מפתח API
   const splitter = process.env.ANTHROPIC_API_KEY ? createClaudeSplitter() : null;
   if (!splitter) console.log('ANTHROPIC_API_KEY לא הוגדר: פירוק משימות בעזרת AI כבוי.');
-  const cfg: AppConfig = { db, jwtSecret, production, splitter, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  const assigner = process.env.ANTHROPIC_API_KEY ? createClaudeAssigneeSuggester() : null;
+  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
   const server = http.createServer(createApp(cfg));
   const io = new Server(server, { cors: production ? undefined : { origin: true, credentials: true } });
