@@ -213,10 +213,10 @@ label.inline:hover{background:var(--p3)}
 .login-form form{display:flex;flex-direction:column;gap:16px}
 .login-form .btn{width:100%;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;margin-top:4px}
 .field{position:relative;display:flex;align-items:center}
-.field>.material-symbols-outlined{position:absolute;inset-inline-start:14px;font-size:20px;color:var(--m);pointer-events:none}
-.field input{width:100%;padding-inline-start:44px}
-.field input[type=password],.field input[type=text]{padding-inline-end:48px}
-.pw-toggle{position:absolute;inset-inline-end:2px;top:50%;transform:translateY(-50%)}
+.field>.material-symbols-outlined{position:absolute;left:14px;font-size:20px;color:var(--m);pointer-events:none}
+.field input{width:100%;padding-left:44px}
+.field input[type=password],.field input[type=text]{padding-right:48px}
+.pw-toggle{position:absolute;right:2px;top:50%;transform:translateY(-50%)}
 .err-msg.with-icon{display:flex;align-items:flex-start;gap:10px;margin:0}
 .err-msg.with-icon .material-symbols-outlined{font-size:20px;color:var(--r)}
 .login-form footer{display:flex;justify-content:space-between;gap:8px;padding-top:16px;border-top:1px solid var(--b);color:var(--m)}
@@ -239,6 +239,30 @@ label.inline:hover{background:var(--p3)}
 .info .ic .material-symbols-outlined{font-size:20px}
 .info small{display:block;font-size:12px;color:var(--m)}.info b{font-size:15px;font-weight:600}
 @media(max-width:900px){.login-card{grid-template-columns:1fr}.login-side{display:none}.login-form{padding:28px 22px}}
+
+/* ===== ניהול ===== */
+.card-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.card-head h3,.fold summary,.set-group h4{display:flex;align-items:center;gap:8px;justify-content:flex-start}
+.card-head h3 .material-symbols-outlined,.fold summary .material-symbols-outlined,.set-group h4 .material-symbols-outlined{color:var(--a);font-size:22px}
+.emp{display:flex;align-items:center;gap:12px}.emp b{display:block;font-weight:600}.emp small{display:block;color:var(--m);font-size:12px;text-align:right}
+.avatar.sm{width:36px;height:36px;font-size:13px}
+tr.off td{opacity:.55}tr.off td:last-child{opacity:1}
+.acts{display:flex;gap:2px;flex-wrap:nowrap}
+.acts .icon-btn{min-width:40px;min-height:40px;border:1px solid transparent}
+.acts .icon-btn:hover:not(:disabled){border-color:var(--b)}
+.acts .icon-btn:disabled{opacity:.35;cursor:not-allowed}
+.fold{padding:0}
+.fold>summary{cursor:pointer;list-style:none;padding:16px 24px;font-size:16px;font-weight:600;min-height:56px}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary .material-symbols-outlined:last-child{margin-inline-start:auto;color:var(--m);transition:transform var(--fast)}
+.fold[open]>summary .material-symbols-outlined:last-child{transform:rotate(180deg)}
+.fold[open]>summary{border-bottom:1px solid var(--b)}
+.fold>form{padding:20px 24px}
+.fold.tablewrap table{margin:0}
+.set-group{padding:16px 0;border-top:1px solid var(--b)}
+.set-group:first-of-type{border-top:0}
+.set-group h4{font-size:15px;font-weight:600;margin-bottom:12px}
+.btns.start{justify-content:flex-start}
 
 /* ===== כלליים ===== */
 .muted{color:var(--m)}

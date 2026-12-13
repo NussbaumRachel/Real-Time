@@ -46,7 +46,7 @@ function Login({ onLogin }: { onLogin: (m: Me) => void }) {
   const hebrewDate = new Date().toLocaleDateString('he-IL-u-ca-hebrew', { day: 'numeric', month: 'long', year: 'numeric' });
   return (
     <div className="login-shell">
-      <main className="login-card">
+      <div className="login-card">
         <section className="login-form" aria-label="טופס כניסה למערכת שעון נוכחות">
           <header>
             <div className="login-top">
@@ -88,7 +88,7 @@ function Login({ onLogin }: { onLogin: (m: Me) => void }) {
           </footer>
         </section>
         <LoginPanel hebrewDate={hebrewDate} />
-      </main>
+      </div>
     </div>
   );
 }
@@ -99,7 +99,7 @@ function LoginPanel({ hebrewDate }: { hebrewDate: string }) {
   useEffect(() => { const i = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(i); }, []);
   const time = new Date(now).toLocaleTimeString('he-IL', { hour12: false });
   return (
-    <aside className="login-side" aria-label="שעון חי">
+    <div className="login-side" role="region" aria-label="שעון חי">
       <svg className="rings" viewBox="0 0 400 400" fill="none" aria-hidden>
         <circle cx="200" cy="200" r="190" stroke="currentColor" strokeWidth="1" strokeDasharray="6 6" />
         <circle cx="200" cy="200" r="145" stroke="currentColor" strokeWidth="1" />
@@ -118,7 +118,7 @@ function LoginPanel({ hebrewDate }: { hebrewDate: string }) {
         <div className="info"><span className="ic g"><span className="material-symbols-outlined" aria-hidden>touch_app</span></span><span><small>דיווח</small><b>בלחיצה אחת</b></span></div>
         <div className="info"><span className="ic a"><span className="material-symbols-outlined" aria-hidden>verified_user</span></span><span><small>זמן הדיווח</small><b>נקבע בשרת</b></span></div>
       </div>
-    </aside>
+    </div>
   );
 }
 
