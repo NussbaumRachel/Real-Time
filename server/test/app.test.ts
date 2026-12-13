@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { DB, newId } from '../src/db';
-import { createApp } from '../src/app';
+import { AppConfig, createApp } from '../src/app';
+import { createClaudeSplitter, SplitInput } from '../src/services/aiSplit';
 import { computePay, splitDay } from '../src/services/payroll';
 import { DEFAULT_SETTINGS } from '../src/services/settings';
 import { applyAction, autoCloseStale, shiftTotals } from '../src/services/clock';
@@ -59,7 +60,7 @@ describe('לוח עברי וזמן', () => {
   });
 });
 
-async function setup() {
+async function setup(extra: Partial<AppConfig> = {}) {
   const db = await DB.open(null);
   const mk = (name: string, email: string, role: string, payType = 'HOURLY', rate = 60) => {
     const id = newId();
@@ -69,7 +70,7 @@ async function setup() {
   };
   const managerId = mk('מנהל בדיקה', 'm@test.com', 'MANAGER', 'MONTHLY', 10000);
   const empId = mk('דוד בדיקה', 'e@test.com', 'EMPLOYEE');
-  const app = createApp({ db, jwtSecret: 'test-secret', loginRateLimit: 1000 });
+  const app = createApp({ db, jwtSecret: 'test-secret', loginRateLimit: 1000, ...extra });
   const login = async (email: string) => {
     const agent = request.agent(app);
     await agent.post('/api/auth/login').send({ email, password: 'password123' }).expect(200);
@@ -505,5 +506,129 @@ describe('שעוני משימות', () => {
     await a.patch(`/api/tasks/${t.id}`).send({ status: 'DONE' }).expect(200);
     await a.post(`/api/tasks/${t2.id}/release`).expect(200);
     expect((await a.get('/api/task-timers').expect(200)).body.running).toEqual([]);
+  });
+});
+
+describe('פרויקטים ופירוק משימות בעזרת AI', () => {
+  const SPEC = 'מערכת הזמנות לגמ"ח כלים: רשימת כלים, הזמנה לפי תאריך, החזרה ותזכורת.';
+  /** פירוק מזויף: לא פונה לרשת, ושומר מה נשלח אליו */
+  function fakeSplitter() {
+    const calls: SplitInput[] = [];
+    const splitter = async (input: SplitInput) => {
+      calls.push(input);
+      return [
+        { title: 'לבנות טבלת כלים', description: 'כולל כמות במלאי', priority: 3 as const },
+        { title: 'מסך הזמנה', description: 'בחירת תאריך', priority: 2 as const },
+      ];
+    };
+    return { calls, splitter };
+  }
+  async function withProject(splitter: AppConfig['splitter'] = fakeSplitter().splitter) {
+    const s = await setup({ splitter });
+    const m = await s.login('m@test.com');
+    const project = (await m.post('/api/projects').send({ name: 'גמ"ח כלים', spec: SPEC }).expect(201)).body;
+    const a = await s.login('e@test.com');
+    return { ...s, m, a, project };
+  }
+
+  it('רק מנהל יוצר ועורך פרויקט; עובד רואה רק פרויקטים פעילים', async () => {
+    const { a, m, project } = await withProject();
+    await a.post('/api/projects').send({ name: 'x' }).expect(403);
+    await a.put(`/api/projects/${project.id}`).send({ spec: 'שונה' }).expect(403);
+    expect((await a.get('/api/projects').expect(200)).body.map((p: any) => p.name)).toEqual(['גמ"ח כלים']);
+    await m.put(`/api/projects/${project.id}`).send({ active: false }).expect(200);
+    expect((await a.get('/api/projects').expect(200)).body).toEqual([]);
+    expect((await m.get('/api/projects').expect(200)).body).toHaveLength(1);
+  });
+
+  it('הצעת פירוק שולחת את האפיון והמשימה, ולא שומרת כלום עד האישור', async () => {
+    const fake = fakeSplitter();
+    const { a, db, project } = await withProject(fake.splitter);
+    const t = (await a.post('/api/tasks').send({ title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות' }).expect(201)).body;
+    const r = (await a.post(`/api/tasks/${t.id}/split/suggest`).send({ projectId: project.id }).expect(200)).body;
+    expect(r.subtasks).toHaveLength(2);
+    expect(fake.calls[0]).toEqual({ projectName: 'גמ"ח כלים', spec: SPEC, title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות' });
+    expect(db.get('SELECT COUNT(*) n FROM tasks')!.n).toBe(1);
+    // הפרויקט נשמר על המשימה, ובפעם הבאה אין צורך לבחור שוב
+    expect(db.get('SELECT project_id FROM tasks WHERE id=?', [t.id])!.project_id).toBe(project.id);
+    await a.post(`/api/tasks/${t.id}/split/suggest`).send({}).expect(200);
+  });
+
+  it('שמירת תתי־משימות: חלק אליי וחלק ללוח הפתוח, עם קישור למשימת האב', async () => {
+    const { a, db, project } = await withProject();
+    const t = (await a.post('/api/tasks').send({ title: 'אב', projectId: project.id, dueDate: '2026-12-31' }).expect(201)).body;
+    const created = (await a.post(`/api/tasks/${t.id}/subtasks`).send({
+      items: [
+        { title: 'ראשונה', target: 'me', priority: 3 },
+        { title: 'שנייה', description: 'פרטים', target: 'open' },
+      ],
+    }).expect(201)).body;
+    expect(created.map((c: any) => [c.title, c.open, c.parentTitle, c.projectName, c.dueDate])).toEqual([
+      ['ראשונה', false, 'אב', 'גמ"ח כלים', '2026-12-31'],
+      ['שנייה', true, 'אב', 'גמ"ח כלים', '2026-12-31'],
+    ]);
+    expect(db.get(`SELECT action FROM audit_log WHERE entity_id=? AND action='split'`, [t.id])).toBeTruthy();
+  });
+
+  it('עובד לא יכול לפרק משימה של עובד אחר', async () => {
+    const { m, a } = await withProject();
+    const t = (await m.post('/api/tasks').send({ title: 'של המנהל' }).expect(201)).body;
+    await a.post(`/api/tasks/${t.id}/split/suggest`).send({}).expect(404);
+    await a.post(`/api/tasks/${t.id}/subtasks`).send({ items: [{ title: 'x', target: 'me' }] }).expect(404);
+  });
+
+  it('הודעות ברורות: בלי פרויקט, פרויקט בלי אפיון, ושרת בלי מפתח API', async () => {
+    const { a, m } = await withProject();
+    const t = (await a.post('/api/tasks').send({ title: 'משימה' }).expect(201)).body;
+    expect((await a.post(`/api/tasks/${t.id}/split/suggest`).send({}).expect(400)).body.error).toMatch(/לבחור פרויקט/);
+    const empty = (await m.post('/api/projects').send({ name: 'ריק' }).expect(201)).body;
+    expect((await a.post(`/api/tasks/${t.id}/split/suggest`).send({ projectId: empty.id }).expect(400)).body.error).toMatch(/אין אפיון/);
+
+    const noKey = await withProject(null);
+    const t2 = (await noKey.a.post('/api/tasks').send({ title: 'משימה' }).expect(201)).body;
+    const r = await noKey.a.post(`/api/tasks/${t2.id}/split/suggest`).send({ projectId: noKey.project.id }).expect(503);
+    expect(r.body.error).toMatch(/ANTHROPIC_API_KEY/);
+  });
+
+  it('הקריאה ל-Claude: האפיון במטמון, והתוצאה מנוקה', async () => {
+    let sent: any;
+    const client = {
+      messages: {
+        parse: async (params: any) => {
+          sent = params;
+          return {
+            stop_reason: 'end_turn',
+            parsed_output: { subtasks: [{ title: '  לבנות API  ', description: 'd', priority: 7 }, { title: ' ', description: '', priority: 2 }] },
+          };
+        },
+      },
+    } as any;
+    const out = await createClaudeSplitter(client)({ projectName: 'פ', spec: SPEC, title: 'מ', description: null });
+    expect(out).toEqual([{ title: 'לבנות API', description: 'd', priority: 3 }]);
+    expect(sent.model).toBe('claude-opus-5-5');
+    expect(sent.system.at(-1)).toMatchObject({ cache_control: { type: 'ephemeral' } });
+    expect(sent.system.at(-1).text).toContain(SPEC);
+    expect(sent.output_config.format).toBeTruthy();
+
+    const refusing = { messages: { parse: async () => ({ stop_reason: 'refusal', parsed_output: null }) } } as any;
+    await expect(createClaudeSplitter(refusing)({ projectName: 'פ', spec: SPEC, title: 'מ', description: null })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('מסד ישן בלי עמודות פרויקט מקבל אותן בשדרוג', async () => {
+    const { DB: D } = await import('../src/db');
+    const fs = await import('fs');
+    const os = await import('os');
+    const path = await import('path');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rt-')), 'old.sqlite');
+    const initSqlJs = (await import('sql.js')).default;
+    const SQL = await initSqlJs();
+    const old = new SQL.Database();
+    old.run(`CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'TODO',
+      priority INTEGER NOT NULL DEFAULT 2, pinned INTEGER NOT NULL DEFAULT 0, due_date TEXT, assignee_id TEXT,
+      created_by_id TEXT NOT NULL, created_at TEXT NOT NULL, claimed_at TEXT)`);
+    old.run(`INSERT INTO tasks(id,title,created_by_id,created_at) VALUES('t1','ישנה','u','2026-01-01')`);
+    fs.writeFileSync(file, Buffer.from(old.export()));
+    const db = await D.open(file);
+    expect(db.get('SELECT title, project_id, parent_id FROM tasks')).toEqual({ title: 'ישנה', project_id: null, parent_id: null });
   });
 });

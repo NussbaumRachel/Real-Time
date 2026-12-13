@@ -2,6 +2,7 @@ import { FormEvent, useRef, useState } from 'react';
 import { api } from '../api';
 import { fmtHMS, useLoad, useSocketEvent } from '../util';
 import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
+import SplitDialog from './SplitDialog';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
@@ -16,6 +17,10 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
   const fetchedAt = useRef(Date.now()); // מתי הגיעו הנתונים מהשרת, לחישוב שעונים חיים
   const { data: tasks, error, reload } = useLoad<any[]>(() => api<any[]>('/tasks').then(d => { fetchedAt.current = Date.now(); return d; }), [stamp]);
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
+  const { data: projects } = useLoad<any[]>(() => api('/projects'), [stamp]);
+  const activeProjects = projects?.filter(p => p.active) ?? [];
+  const [projectId, setProjectId] = useState(''); // פרויקט למשימה חדשה (לא חובה)
+  const [splitting, setSplitting] = useState<any>(null);
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
   const [prio, setPrio] = useState(2);
@@ -68,7 +73,7 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
     e.preventDefault();
     const open = target === OPEN;
     run(async () => {
-      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined } });
+      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined, projectId: projectId || null } });
       setTitle(''); setDue('');
     }, open ? 'המשימה נוספה ללוח הפתוח' : undefined);
   };
@@ -89,6 +94,17 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
   const pinBtn = (t: any) => (
     <button className="btn sm gh" onClick={() => run(() => api(`/tasks/${t.id}/pin`, { body: { pinned: !t.pinned } }))}>{t.pinned ? 'בטל הקפצה' : '🔥 הקפץ'}</button>
   );
+  // מי יכול לפרק: מנהל, האחראי, או מי שהעלה משימה פתוחה (כמו בשרת)
+  const canSplit = (t: any) => t.status !== 'DONE' && (isM || t.assigneeId === me.id || (t.open && t.createdById === me.id));
+  const splitBtn = (t: any) => canSplit(t) && (
+    <button className="btn sm gh" onClick={() => setSplitting(t)} title="פירוק לתתי־משימות בעזרת AI לפי אפיון הפרויקט">✨ פרק</button>
+  );
+  const meta = (t: any) => (t.projectName || t.parentTitle) && (
+    <div className="row" style={{ justifyContent: 'flex-start' }}>
+      {t.projectName && <span className="tag">📁 {t.projectName}</span>}
+      {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
+    </div>
+  );
   const dueTag = (t: any) => t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>;
 
   if (error) return <p className="err-msg" role="alert">{error}</p>;
@@ -104,6 +120,14 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
         <label style={{ flex: 1, minWidth: 200 }}>משימה חדשה<input value={title} onChange={e => setTitle(e.target.value)} required maxLength={200} /></label>
         <label>תאריך יעד<input type="date" value={due} onChange={e => setDue(e.target.value)} /></label>
         <label>עדיפות<select value={prio} onChange={e => setPrio(+e.target.value)}>{[1, 2, 3].map(p => <option key={p} value={p}>{PRIO[p]}</option>)}</select></label>
+        {activeProjects.length > 0 && (
+          <label>פרויקט
+            <select value={projectId} onChange={e => setProjectId(e.target.value)}>
+              <option value="">ללא</option>
+              {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        )}
         <label>למי
           <select value={target} onChange={e => setTarget(e.target.value)}>
             <option value={me.id}>אליי</option>
@@ -121,12 +145,14 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
           {open.map(t => (
             <div key={t.id} className={'task' + (t.pinned ? ' hot' : '')}>
               <b>{t.pinned && '🔥 '}{t.title}</b>
+              {meta(t)}
               <div className="row">
                 <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}</span>
                 {dueTag(t)}
               </div>
               <div className="row">
                 <button className="btn sm go" onClick={() => claim(t)}>✋ אני לוקח/ת</button>
+                {splitBtn(t)}
                 {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
               </div>
             </div>
@@ -151,6 +177,7 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
             {mine.filter(t => t.status === st).map(t => (
               <div key={t.id} className={'task' + (t.pinned ? ' hot' : '')}>
                 <b>{t.pinned && '🔥 '}{t.title}</b>
+                {meta(t)}
                 <div className="row">
                   <span>{isM && t.assigneeName && `${t.assigneeName} · `}{PRIO[t.priority]}</span>
                   {dueTag(t)}
@@ -164,6 +191,7 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
                     <button className="btn sm gh" disabled={st === 'DONE'} onClick={() => move(t, 1)} aria-label="העבר לשלב הבא">→</button>{' '}
                     <button className="btn sm gh" disabled={st === 'TODO'} onClick={() => move(t, -1)} aria-label="העבר לשלב הקודם">←</button>
                   </span>
+                  {splitBtn(t)}
                   {st !== 'DONE' && <button className="btn sm gh" onClick={() => release(t)} title="המשימה תחזור ללוח הפתוח וכל אחד יוכל לקחת אותה">↩ החזר ללוח</button>}
                   {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
                 </div>
@@ -172,6 +200,9 @@ export default function Tasks({ me, stamp }: { me: Me; stamp: number }) {
           </div>
         ))}
       </div>
+      {splitting && (
+        <SplitDialog task={splitting} projects={activeProjects} onClose={() => setSplitting(null)} onSaved={() => { setSplitting(null); reload(); }} />
+      )}
       {startFor && <StartTimerDialog running={startFor.running} title={startFor.task.title} onConfirm={confirmStart} onCancel={() => setStartFor(null)} />}
     </>
   );

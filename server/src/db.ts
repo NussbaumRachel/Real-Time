@@ -59,7 +59,8 @@ export const newId = () => Date.now().toString(36) + (idCounter++).toString(36) 
 const TASKS_COLUMNS = `
   id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'TODO',
   priority INTEGER NOT NULL DEFAULT 2, pinned INTEGER NOT NULL DEFAULT 0, due_date TEXT,
-  assignee_id TEXT, created_by_id TEXT NOT NULL, created_at TEXT NOT NULL, claimed_at TEXT`;
+  assignee_id TEXT, created_by_id TEXT NOT NULL, created_at TEXT NOT NULL, claimed_at TEXT,
+  project_id TEXT, parent_id TEXT`;
 
 /** שדרוג מסדים שנוצרו בגרסה קודמת. כל שלב בודק בעצמו אם הוא נדרש. */
 function migrate(db: DB) {
@@ -74,6 +75,10 @@ function migrate(db: DB) {
       db.run('ALTER TABLE tasks_new RENAME TO tasks');
     });
   }
+  // פירוק משימות: שיוך לפרויקט ולמשימת־אב. עמודות חדשות שאפשר להוסיף בלי לבנות את הטבלה מחדש.
+  const names = new Set(db.all('PRAGMA table_info(tasks)').map(c => c.name));
+  if (!names.has('project_id')) db.run('ALTER TABLE tasks ADD COLUMN project_id TEXT');
+  if (!names.has('parent_id')) db.run('ALTER TABLE tasks ADD COLUMN parent_id TEXT');
 }
 
 const SCHEMA = `
@@ -94,6 +99,9 @@ CREATE TABLE IF NOT EXISTS task_time_entries(
   start_at TEXT NOT NULL, end_at TEXT, auto_stop_at TEXT, auto_closed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_tte_task ON task_time_entries(task_id);
 CREATE INDEX IF NOT EXISTS idx_tte_open ON task_time_entries(employee_id, end_at);
+CREATE TABLE IF NOT EXISTS projects(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, type TEXT NOT NULL, from_date TEXT NOT NULL, to_date TEXT NOT NULL,
   payload TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by_id TEXT, decided_at TEXT, created_at TEXT NOT NULL);

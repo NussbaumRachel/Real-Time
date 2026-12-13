@@ -5,6 +5,7 @@ import { ToastProvider, useToast } from './toast';
 import Clock from './views/Clock';
 import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
+import Projects from './views/Projects';
 import Reports from './views/Reports';
 import Requests from './views/Requests';
 import Team from './views/Team';
@@ -17,6 +18,7 @@ const TABS = [
   { id: 'clock', label: 'שעון', icon: '⏱', all: true },
   { id: 'me', label: 'הדשבורד שלי', icon: '📊', all: true },
   { id: 'tasks', label: 'משימות', icon: '✅', all: true },
+  { id: 'projects', label: 'פרויקטים', icon: '📁', all: true },
   { id: 'reports', label: 'דוחות', icon: '📅', all: true },
   { id: 'requests', label: 'בקשות', icon: '📨', all: true },
   { id: 'team', label: 'דשבורד צוות', icon: '👥', all: false },
@@ -65,7 +67,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   useSocketEvent('task-timer:stopped', useCallback((p: any) => { notify(p.message); bump(); }, [notify, bump]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number }>;
   return (
     <>
       <aside>
