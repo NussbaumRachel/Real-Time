@@ -11,7 +11,7 @@ interface Row {
 type By = 'project' | 'employee' | 'task';
 const STATUS: Record<string, string> = { TODO: 'לביצוע', DOING: 'בתהליך', DONE: 'הושלם' };
 const lastDay = (m: string) => { const [y, mo] = m.split('-').map(Number); return `${m}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`; };
-const hrs = (sec: number) => fmtMin(sec / 60);
+const hrs = (sec: number) => (sec > 0 && sec < 60 ? 'פחות מדקה' : fmtMin(sec / 60));
 
 /** כמה זמן הושקע במשימות: לפי פרויקט, לפי עובד או לפי משימה (עם השוואה להערכה) */
 export default function TaskTimeReport({ me }: { me: Me; stamp: number }) {

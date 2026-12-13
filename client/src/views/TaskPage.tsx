@@ -151,7 +151,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
               </label>
               <label>תאריך יעד<input type="date" value={form.dueDate} onChange={e => set({ dueDate: e.target.value })} /></label>
               <label>הערכת זמן (שעות)
-                <input type="number" min={0} max={100} step={0.25} value={form.estimateH} onChange={e => set({ estimateH: e.target.value })} className="num" />
+                <input type="number" min={0} max={100} step="any" value={form.estimateH} onChange={e => set({ estimateH: e.target.value })} className="num" />
               </label>
             </div>
             {task.estimateMin && (
@@ -183,6 +183,10 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
             </div>
             {advice && (
               <div className="advice" role="status">
+                <div className="advice-head">
+                  <b>✨ הצעת ה-AI</b>
+                  <button type="button" className="link close" onClick={() => setAdvice(null)} aria-label="סגירת ההצעה">✕</button>
+                </div>
                 {[advice.best, ...advice.alternatives].map((p, i) => (
                   <div key={p.employeeId} className="advice-row">
                     <div>
@@ -196,7 +200,6 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
                   </div>
                 ))}
                 <small className="muted">הבחירה נכנסת לשדה "אחראי". כדי לשמור לוחצים "שמירה".</small>
-                <button type="button" className="link close" onClick={() => setAdvice(null)} aria-label="סגירת ההצעה">✕</button>
               </div>
             )}
           </fieldset>

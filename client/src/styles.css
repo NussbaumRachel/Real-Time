@@ -341,7 +341,8 @@ input.num{width:90px}
 .advice{position:relative;background:var(--a2-c);border:1px solid var(--a2);border-radius:var(--rad-md,12px);padding:12px 14px;margin:4px 0 12px;display:flex;flex-direction:column;gap:10px}
 .advice-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
 .advice-row p{margin:2px 0 0;font-size:13px}
-.advice .close{position:absolute;top:8px;left:10px;color:var(--m)}
+.advice-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--a2);padding-bottom:6px}
+.advice .close{color:var(--m);padding:2px 6px}
 
 /* דוח זמן משימות */
 .time-list{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:14px}
