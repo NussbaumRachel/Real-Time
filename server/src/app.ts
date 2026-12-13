@@ -32,6 +32,9 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקי�
 const monthStr = z.string().regex(/^\d{4}-\d{2}$/, 'חודש לא תקין');
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינה');
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
+const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name FROM tasks t
+  LEFT JOIN employees a ON a.id=t.assignee_id LEFT JOIN employees c ON c.id=t.created_by_id`;
 
 export function publicEmployee(e: Row) {
   return {
@@ -258,8 +261,9 @@ export function createApp(cfg: AppConfig) {
       avgDailyHours: workedDays ? round2(sumSec(month) / 3600 / workedDays) : 0, lateCount: lateCount(id, from, to),
       weeklyTargetHours: getSettings(db).weeklyTargetHours, byDay,
       openTasks: db
-        .all(`SELECT * FROM tasks WHERE assignee_id=? AND status<>'DONE' ORDER BY pinned DESC, priority DESC, due_date`, [id])
+        .all(`${TASK_SELECT} WHERE t.assignee_id=? AND t.status<>'DONE' ORDER BY t.pinned DESC, t.priority DESC, t.due_date`, [id])
         .map(taskOut),
+      unclaimedTasks: db.get(`SELECT COUNT(*) n FROM tasks WHERE assignee_id IS NULL AND status<>'DONE'`)!.n,
     });
   });
 
@@ -291,57 +295,108 @@ export function createApp(cfg: AppConfig) {
   });
 
   // ---------- משימות ----------
+  // משימה בלי אחראי (assignee_id ריק) היא "פתוחה לכולם": כל עובד רואה אותה ויכול לקחת אותה לאחריותו.
   function taskOut(t: Row) {
     const overdue = !!t.due_date && t.status !== 'DONE' && t.due_date < localDay(new Date());
     return {
       id: t.id, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
-      dueDate: t.due_date, assigneeId: t.assignee_id, createdById: t.created_by_id, createdAt: t.created_at, overdue,
+      dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, open: !t.assignee_id,
+      claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
     };
   }
+  const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
+  /** עדכון לכל הצוות: משימה נפתחה, נלקחה או הוחזרה ללוח */
+  const emitTask = (event: 'task:open' | 'task:claimed', out: ReturnType<typeof taskOut>) => cfg.io?.to('all').emit(event, out);
+
   const taskBody = z.object({
     title: z.string().trim().min(1, 'חסרה כותרת').max(200),
     description: z.string().max(2000).nullable().optional(),
     status: z.enum(['TODO', 'DOING', 'DONE']).optional(),
     priority: z.number().int().min(1).max(3).optional(),
     dueDate: isoDate.nullable().optional(),
-    assigneeId: z.string().optional(),
+    assigneeId: z.string().nullable().optional(), // מנהל בלבד; null = פתוחה לכולם
+    open: z.boolean().optional(), // כל עובד יכול ליצור משימה פתוחה לכולם
   });
+  const ORDER = 'ORDER BY t.pinned DESC, t.priority DESC, t.created_at DESC';
   api.get('/tasks', (req, res) => {
     const q = z.object({ assigneeId: z.string().optional() }).parse(req.query);
     const rows =
       me(res).role === 'MANAGER'
-        ? db.all(`SELECT * FROM tasks ${q.assigneeId ? 'WHERE assignee_id=?' : ''} ORDER BY pinned DESC, priority DESC, created_at DESC`, q.assigneeId ? [q.assigneeId] : [])
-        : db.all('SELECT * FROM tasks WHERE assignee_id=? ORDER BY pinned DESC, priority DESC, created_at DESC', [me(res).id]);
+        ? db.all(`${TASK_SELECT} ${q.assigneeId ? 'WHERE t.assignee_id=?' : ''} ${ORDER}`, q.assigneeId ? [q.assigneeId] : [])
+        : db.all(`${TASK_SELECT} WHERE t.assignee_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE') ${ORDER}`, [me(res).id]);
     res.json(rows.map(taskOut));
   });
   api.post('/tasks', (req, res) => {
     const b = taskBody.parse(req.body);
-    const assignee = me(res).role === 'MANAGER' ? (b.assigneeId ?? me(res).id) : me(res).id;
-    if (!db.get('SELECT 1 x FROM employees WHERE id=?', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
+    const isManager = me(res).role === 'MANAGER';
+    const assignee = b.open || (isManager && b.assigneeId === null) ? null : isManager ? (b.assigneeId ?? me(res).id) : me(res).id;
+    if (assignee && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
     const id = newId();
-    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)', [
-      id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, new Date().toISOString(),
+    const now = new Date().toISOString();
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at) VALUES(?,?,?,?,?,?,?,?,?,?)', [
+      id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
     ]);
-    res.status(201).json(taskOut(db.get('SELECT * FROM tasks WHERE id=?', [id])!));
+    const out = taskOut(getTask(id)!);
+    if (out.open) emitTask('task:open', out);
+    res.status(201).json(out);
   });
   api.patch('/tasks/:id', (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    // עובד עורך רק משימות שלו. משימה פתוחה צריך קודם לקחת.
     if (!t || (me(res).role !== 'MANAGER' && t.assignee_id !== me(res).id)) throw new HttpError(404, 'המשימה לא נמצאה.');
     const b = taskBody.partial().parse(req.body);
-    const assignee = me(res).role === 'MANAGER' ? (b.assigneeId ?? t.assignee_id) : t.assignee_id;
-    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=? WHERE id=?', [
+    const assignee = me(res).role === 'MANAGER' && b.assigneeId !== undefined ? b.assigneeId : t.assignee_id;
+    if (assignee && assignee !== t.assignee_id && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee]))
+      throw new HttpError(400, 'העובד לא נמצא.');
+    const claimedAt = assignee === t.assignee_id ? t.claimed_at : assignee ? new Date().toISOString() : null;
+    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=? WHERE id=?', [
       b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
-      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, t.id,
+      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, t.id,
     ]);
-    res.json(taskOut(db.get('SELECT * FROM tasks WHERE id=?', [t.id])!));
+    const out = taskOut(getTask(t.id)!);
+    if (assignee !== t.assignee_id) {
+      audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
+      emitTask(assignee ? 'task:claimed' : 'task:open', out);
+    }
+    res.json(out);
+  });
+  api.post('/tasks/:id/claim', (req, res) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.status === 'DONE') throw new HttpError(409, 'המשימה כבר הושלמה.');
+    // עדכון מותנה: רק אם המשימה עדיין פתוחה. מי שלחץ שני מקבל הודעה ולא דורס את הראשון.
+    const changed = db.run('UPDATE tasks SET assignee_id=?, claimed_at=? WHERE id=? AND assignee_id IS NULL', [
+      me(res).id, new Date().toISOString(), t.id,
+    ]);
+    if (!changed) {
+      const owner = db.get('SELECT name FROM employees WHERE id=?', [t.assignee_id]);
+      throw new HttpError(409, owner ? `המשימה כבר נלקחה על ידי ${owner.name}.` : 'המשימה כבר נלקחה.');
+    }
+    audit(me(res).id, 'task', t.id, 'claim', { assigneeId: null }, { assigneeId: me(res).id });
+    const out = taskOut(getTask(t.id)!);
+    emitTask('task:claimed', out);
+    res.json(out);
+  });
+  api.post('/tasks/:id/release', (req, res) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
+    if (!t || (me(res).role !== 'MANAGER' && t.assignee_id !== me(res).id)) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (!t.assignee_id) throw new HttpError(409, 'המשימה כבר פתוחה לכולם.');
+    if (t.status === 'DONE') throw new HttpError(409, 'אי אפשר להחזיר ללוח משימה שהושלמה.');
+    // משימה שחוזרת ללוח מתחילה מחדש ב"לביצוע"
+    db.run(`UPDATE tasks SET assignee_id=NULL, claimed_at=NULL, status='TODO' WHERE id=?`, [t.id]);
+    audit(me(res).id, 'task', t.id, 'release', { assigneeId: t.assignee_id, status: t.status }, { assigneeId: null, status: 'TODO' });
+    const out = taskOut(getTask(t.id)!);
+    emitTask('task:open', out);
+    res.json(out);
   });
   api.post('/tasks/:id/pin', manager, (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
     if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
     const pinned = z.object({ pinned: z.boolean().default(true) }).parse(req.body ?? {}).pinned;
     db.run('UPDATE tasks SET pinned=? WHERE id=?', [pinned ? 1 : 0, t.id]);
-    const out = taskOut(db.get('SELECT * FROM tasks WHERE id=?', [t.id])!);
-    if (pinned) cfg.io?.to(`user:${t.assignee_id}`).emit('task:pinned', out);
+    const out = taskOut(getTask(t.id)!);
+    // משימה פתוחה שהוקפצה: כל הצוות מקבל התראה
+    if (pinned) cfg.io?.to(t.assignee_id ? `user:${t.assignee_id}` : 'all').emit('task:pinned', out);
     res.json(out);
   });
 

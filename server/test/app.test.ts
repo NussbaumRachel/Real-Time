@@ -301,3 +301,109 @@ describe('דוחות, שכר ומשימות', () => {
     expect(r.body.error).toMatch(/אימייל/);
   });
 });
+
+describe('משימות פתוחות לכולם', () => {
+  async function withSecondEmployee() {
+    const s = await setup();
+    const id = newId();
+    s.db.run('INSERT INTO employees(id,name,email,password_hash,role,created_at) VALUES(?,?,?,?,?,?)',
+      [id, 'שרה בדיקה', 'e2@test.com', bcrypt.hashSync('password123', 4), 'EMPLOYEE', new Date().toISOString()]);
+    return { ...s, emp2Id: id };
+  }
+
+  it('עובד יוצר משימה פתוחה, וכל העובדים רואים אותה עם שם היוצר', async () => {
+    const { login } = await withSecondEmployee();
+    const a = await login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'לסדר את המחסן', open: true }).expect(201)).body;
+    expect(t.open).toBe(true);
+    expect(t.assigneeId).toBeNull();
+    const b = await login('e2@test.com');
+    const list = (await b.get('/api/tasks').expect(200)).body;
+    expect(list.map((x: any) => x.id)).toContain(t.id);
+    expect(list.find((x: any) => x.id === t.id).createdByName).toBe('דוד בדיקה');
+  });
+
+  it('לקיחת משימה: הראשון מקבל, השני מקבל 409 עם שם מי שלקח', async () => {
+    const { login, empId } = await withSecondEmployee();
+    const a = await login('e@test.com');
+    const b = await login('e2@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה', open: true }).expect(201)).body;
+    const claimed = (await a.post(`/api/tasks/${t.id}/claim`).expect(200)).body;
+    expect(claimed.assigneeId).toBe(empId);
+    expect(claimed.claimedAt).toBeTruthy();
+    const r = await b.post(`/api/tasks/${t.id}/claim`).expect(409);
+    expect(r.body.error).toMatch(/דוד בדיקה/);
+    // אחרי הלקיחה המשימה כבר לא מופיעה אצל העובד השני
+    const list = (await b.get('/api/tasks').expect(200)).body;
+    expect(list.map((x: any) => x.id)).not.toContain(t.id);
+  });
+
+  it('עובד לא יכול לערוך משימה פתוחה בלי לקחת אותה', async () => {
+    const { login } = await withSecondEmployee();
+    const a = await login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה', open: true }).expect(201)).body;
+    await a.patch(`/api/tasks/${t.id}`).send({ status: 'DOING' }).expect(404);
+  });
+
+  it('החזרה ללוח: האחראי מחזיר, המשימה חוזרת ל"לביצוע" ונרשמת ביומן', async () => {
+    const { login, db } = await withSecondEmployee();
+    const a = await login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה', open: true }).expect(201)).body;
+    await a.post(`/api/tasks/${t.id}/claim`).expect(200);
+    await a.patch(`/api/tasks/${t.id}`).send({ status: 'DOING' }).expect(200);
+    const back = (await a.post(`/api/tasks/${t.id}/release`).expect(200)).body;
+    expect(back.open).toBe(true);
+    expect(back.status).toBe('TODO');
+    expect(back.claimedAt).toBeNull();
+    const actions = db.all(`SELECT action FROM audit_log WHERE entity='task' AND entity_id=? ORDER BY created_at`, [t.id]).map(r => r.action);
+    expect(actions).toEqual(['claim', 'release']);
+  });
+
+  it('עובד אחר לא יכול להחזיר ללוח משימה שאינה שלו', async () => {
+    const { login } = await withSecondEmployee();
+    const a = await login('e@test.com');
+    const b = await login('e2@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה', open: true }).expect(201)).body;
+    await a.post(`/api/tasks/${t.id}/claim`).expect(200);
+    await b.post(`/api/tasks/${t.id}/release`).expect(404);
+  });
+
+  it('מנהל פותח משימה לכולם, מעביר אותה לעובד ומחזיר אותה ללוח', async () => {
+    const { login, empId } = await withSecondEmployee();
+    const m = await login('m@test.com');
+    const t = (await m.post('/api/tasks').send({ title: 'משימת מנהל', assigneeId: null }).expect(201)).body;
+    expect(t.open).toBe(true);
+    const given = (await m.patch(`/api/tasks/${t.id}`).send({ assigneeId: empId }).expect(200)).body;
+    expect(given.assigneeName).toBe('דוד בדיקה');
+    expect(given.claimedAt).toBeTruthy();
+    const back = (await m.patch(`/api/tasks/${t.id}`).send({ assigneeId: null }).expect(200)).body;
+    expect(back.open).toBe(true);
+  });
+
+  it('אי אפשר לקחת משימה שהושלמה', async () => {
+    const { login } = await withSecondEmployee();
+    const m = await login('m@test.com');
+    const t = (await m.post('/api/tasks').send({ title: 'גמורה', open: true, status: 'DONE' }).expect(201)).body;
+    const a = await login('e@test.com');
+    await a.post(`/api/tasks/${t.id}/claim`).expect(409);
+  });
+
+  it('מסד מגרסה קודמת (אחראי חובה) משודרג בלי לאבד משימות', async () => {
+    const initSqlJs = (await import('sql.js')).default;
+    const SQL = await initSqlJs();
+    const old = new SQL.Database();
+    old.run(`CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'TODO',
+      priority INTEGER NOT NULL DEFAULT 2, pinned INTEGER NOT NULL DEFAULT 0, due_date TEXT,
+      assignee_id TEXT NOT NULL, created_by_id TEXT NOT NULL, created_at TEXT NOT NULL)`);
+    old.run(`INSERT INTO tasks(id,title,assignee_id,created_by_id,created_at) VALUES('t1','ישנה','u1','u1','2026-01-01')`);
+    const fs = await import('fs');
+    const os = await import('os');
+    const path = await import('path');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rt-')), 'old.sqlite');
+    fs.writeFileSync(file, Buffer.from(old.export()));
+    const db = await DB.open(file);
+    expect(db.get('SELECT title, assignee_id FROM tasks WHERE id=?', ['t1'])).toEqual({ title: 'ישנה', assignee_id: 'u1' });
+    db.run(`INSERT INTO tasks(id,title,created_by_id,created_at) VALUES('t2','פתוחה','u1','2026-01-02')`); // בלי אחראי
+    expect(db.get('SELECT assignee_id FROM tasks WHERE id=?', ['t2'])!.assignee_id).toBeNull();
+  });
+});

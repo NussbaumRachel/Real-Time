@@ -40,6 +40,7 @@ async function main() {
       const e = db.get('SELECT id,role,active FROM employees WHERE id=?', [p.sub]);
       if (!e || !e.active) throw new Error('inactive');
       socket.join(`user:${e.id}`);
+      socket.join('all'); // עדכונים לכל הצוות, למשל משימה פתוחה שנוספה או נלקחה
       if (e.role === 'MANAGER') socket.join('team');
       next();
     } catch { next(new Error('unauthorized')); }

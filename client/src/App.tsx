@@ -60,7 +60,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [stamp, setStamp] = useState(0); // מרענן מסכים כשמגיעה התראה
   const bump = useCallback(() => setStamp(s => s + 1), []);
 
-  useSocketEvent('task:pinned', useCallback((t: any) => { notify(`🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
+  useSocketEvent('task:pinned', useCallback((t: any) => { notify(t.open ? `🔥 משימה פתוחה הוקפצה: ${t.title}` : `🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
   useSocketEvent('request:decided', useCallback((r: any) => { notify(r.status === 'APPROVED' ? 'הבקשה שלך אושרה ✔' : 'הבקשה שלך נדחתה', r.status !== 'APPROVED'); bump(); }, [notify, bump]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
