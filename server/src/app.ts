@@ -15,6 +15,7 @@ import { Splitter, SplitError } from './services/aiSplit';
 import { AssigneeSuggester, Candidate } from './services/aiAssign';
 import { taskTimeReport, TaskTimeRow } from './services/taskReport';
 import { calibrate, doneTasks, historyFor } from './services/taskHistory';
+import { DEFAULT_BUFFER_PCT, projectForecast } from './services/projectForecast';
 import { applyStopDecisions, entrySeconds, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
@@ -510,11 +511,16 @@ export function createApp(cfg: AppConfig) {
   });
 
   // ---------- פרויקטים ופירוק משימות בעזרת AI ----------
-  const projectOut = (p: Row) => ({ id: p.id, name: p.name, spec: p.spec, active: !!p.active, updatedAt: p.updated_at });
+  const projectOut = (p: Row) => ({
+    id: p.id, name: p.name, spec: p.spec, active: !!p.active, updatedAt: p.updated_at,
+    bufferPct: p.buffer_pct, targetDate: p.target_date ?? null,
+  });
   const projectBody = z.object({
     name: z.string().trim().min(1, 'חסר שם לפרויקט').max(120),
     spec: z.string().max(SPEC_MAX, 'האפיון ארוך מדי (עד 100,000 תווים)').default(''),
     active: z.boolean().optional(),
+    bufferPct: z.number().int('מרווח הביטחון צריך להיות מספר שלם').min(0, 'מרווח הביטחון לא יכול להיות שלילי').max(200, 'מרווח הביטחון עד 200%').optional(),
+    targetDate: isoDate.nullable().optional(),
   });
   api.get('/projects', (_req, res) => {
     const rows = db.all(`SELECT * FROM projects ${me(res).role === 'MANAGER' ? '' : 'WHERE active=1'} ORDER BY active DESC, name`);
@@ -524,7 +530,9 @@ export function createApp(cfg: AppConfig) {
     const b = projectBody.parse(req.body);
     const id = newId();
     const now = new Date().toISOString();
-    db.run('INSERT INTO projects(id,name,spec,active,created_at,updated_at) VALUES(?,?,?,?,?,?)', [id, b.name, b.spec, b.active === false ? 0 : 1, now, now]);
+    db.run('INSERT INTO projects(id,name,spec,active,created_at,updated_at,buffer_pct,target_date) VALUES(?,?,?,?,?,?,?,?)', [
+      id, b.name, b.spec, b.active === false ? 0 : 1, now, now, b.bufferPct ?? DEFAULT_BUFFER_PCT, b.targetDate ?? null,
+    ]);
     audit(me(res).id, 'project', id, 'create', undefined, { name: b.name });
     res.status(201).json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [id])!));
   });
@@ -532,10 +540,23 @@ export function createApp(cfg: AppConfig) {
     const p = db.get('SELECT * FROM projects WHERE id=?', [req.params.id]);
     if (!p) throw new HttpError(404, 'הפרויקט לא נמצא.');
     const b = projectBody.partial().parse(req.body);
-    const next = { name: b.name ?? p.name, spec: b.spec ?? p.spec, active: b.active === undefined ? p.active : b.active ? 1 : 0 };
-    db.run('UPDATE projects SET name=?,spec=?,active=?,updated_at=? WHERE id=?', [next.name, next.spec, next.active, new Date().toISOString(), p.id]);
-    audit(me(res).id, 'project', p.id, 'update', { name: p.name, specLength: p.spec.length, active: !!p.active }, { name: next.name, specLength: next.spec.length, active: !!next.active });
+    const next = {
+      name: b.name ?? p.name, spec: b.spec ?? p.spec, active: b.active === undefined ? p.active : b.active ? 1 : 0,
+      bufferPct: b.bufferPct ?? p.buffer_pct, targetDate: b.targetDate === undefined ? p.target_date : b.targetDate,
+    };
+    db.run('UPDATE projects SET name=?,spec=?,active=?,buffer_pct=?,target_date=?,updated_at=? WHERE id=?', [
+      next.name, next.spec, next.active, next.bufferPct, next.targetDate, new Date().toISOString(), p.id,
+    ]);
+    audit(me(res).id, 'project', p.id, 'update',
+      { name: p.name, specLength: p.spec.length, active: !!p.active, bufferPct: p.buffer_pct, targetDate: p.target_date ?? null },
+      { name: next.name, specLength: next.spec.length, active: !!next.active, bufferPct: next.bufferPct, targetDate: next.targetDate ?? null });
     res.json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [p.id])!));
+  });
+  /** תחזית סיום: כל מי שרואה את הפרויקט רואה גם אותה */
+  api.get('/projects/:id/forecast', (req, res) => {
+    const p = db.get('SELECT * FROM projects WHERE id=?', [req.params.id]);
+    if (!p || (!p.active && me(res).role !== 'MANAGER')) throw new HttpError(404, 'הפרויקט לא נמצא.');
+    res.json(projectForecast(db, p.id));
   });
 
   /** מי רשאי לפרק משימה: מנהל, האחראי עליה, או מי שהעלה משימה שעדיין פתוחה לכולם */

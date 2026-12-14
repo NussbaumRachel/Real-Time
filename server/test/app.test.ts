@@ -49,6 +49,13 @@ describe('לוח עברי וזמן', () => {
   it('יום טוב חסום (פסח תשפ"ז)', () => {
     expect(dayInfo('2027-04-22').blocked).toBe(true);
   });
+  it('תעניות וחול המועד לא חסומים גם כשהשם מנוקד; יום כיפור חסום', () => {
+    expect(dayInfo('2026-12-20')).toMatchObject({ blocked: false, holiday: expect.stringContaining('טֵבֵת') }); // עשרה בטבת
+    expect(dayInfo('2027-08-12').blocked).toBe(false); // תשעה באב
+    expect(dayInfo('2027-04-25').blocked).toBe(false); // חול המועד פסח (יום ראשון)
+    expect(dayInfo('2027-10-11').blocked).toBe(true); // יום כיפור
+    expect(dayInfo('2027-04-21').short).toBe(true); // ערב פסח
+  });
   it('לוח עברי כבוי: שבת לא חסומה', () => {
     expect(dayInfo('2026-12-05', false).blocked).toBe(false);
   });
@@ -906,5 +913,85 @@ describe('לימוד מהזמנים בפועל', () => {
     expect(david.pace).toEqual({ samples: 1, medianRatio: 0.5 });
     expect(david.recentDone).toEqual(['מסך הזמנות — 30 דק׳ בפועל (הוערך 60)']);
     expect(got!.candidates.find(c => c.id === s.managerId)!.pace).toBeNull();
+  });
+});
+
+describe('תחזית סיום לפרויקט', () => {
+  // יום שני 7.12.2026; שבת 12.12; שישי 11.12 הוא חצי יום
+  const base = {
+    projectId: 'P', team: [] as { id: string; name: string }[], names: new Map([['A', 'אברהם'], ['B', 'ברוך']]),
+    ratio: 1, samples: 0, bufferPct: 0, targetDate: null as string | null, dailyMin: 480, today: '2026-12-07', useHebrew: true,
+    onLeave: () => false,
+  };
+  const task = (id: string, assigneeId: string | null, estimateMin: number | null, extra: Partial<{ projectId: string; trackedMin: number }> = {}) =>
+    ({ id, projectId: 'P', assigneeId, estimateMin, trackedMin: 0, ...extra });
+
+  it('כיול לקצב האמיתי ומרווח ביטחון, עם חצי יום בשישי', async () => {
+    const { planForecast } = await import('../src/services/projectForecast');
+    expect(planForecast({ ...base, openLeaves: [task('1', 'A', 960)] }).endDate).toBe('2026-12-08');
+    // 960 × 1.5 = 3 ימים
+    const calibrated = planForecast({ ...base, ratio: 1.5, openLeaves: [task('1', 'A', 960)] });
+    expect(calibrated.remainingMin).toBe(1440);
+    expect(calibrated.endDate).toBe('2026-12-09');
+    // ועוד 50% ספייר = 2160 דק׳: ארבעה ימים מלאים וחצי יום בשישי
+    const f = planForecast({ ...base, ratio: 1.5, bufferPct: 50, targetDate: '2026-12-10', openLeaves: [task('1', 'A', 960)] });
+    expect(f.remainingWithBufferMin).toBe(2160);
+    expect(f.endDateNoBuffer).toBe('2026-12-09');
+    expect(f.endDate).toBe('2026-12-11');
+    expect(f.status).toBe('tight'); // רק המרווח חורג מהיעד
+    expect(planForecast({ ...base, targetDate: '2026-12-07', openLeaves: [task('1', 'A', 960)] }).status).toBe('late');
+    expect(planForecast({ ...base, targetDate: '2026-12-31', openLeaves: [task('1', 'A', 960)] }).status).toBe('on_track');
+  });
+
+  it('מדלגת על שבת ועל חופשה מאושרת', async () => {
+    const { planForecast } = await import('../src/services/projectForecast');
+    expect(planForecast({ ...base, openLeaves: [task('1', 'A', 2400)] }).endDate).toBe('2026-12-13');
+    const onLeave = (emp: string, day: string) => emp === 'A' && day === '2026-12-08';
+    expect(planForecast({ ...base, onLeave, openLeaves: [task('1', 'A', 960)] }).endDate).toBe('2026-12-09');
+  });
+
+  it('מה שכבר נמדד יורד, ומשימה שחרגה עדיין לא נחשבת גמורה', async () => {
+    const { remainingOf } = await import('../src/services/projectForecast');
+    expect(remainingOf(task('1', 'A', 120, { trackedMin: 30 }), 1, 60)).toBe(90);
+    expect(remainingOf(task('1', 'A', 60, { trackedMin: 500 }), 1, 60)).toBe(15);
+    expect(remainingOf(task('1', 'A', null), 2, 45)).toBe(90);
+  });
+
+  it('משימות בלי אחראי מתחלקות בצוות, ועבודה בפרויקטים אחרים נספרת', async () => {
+    const { planForecast } = await import('../src/services/projectForecast');
+    const team = [{ id: 'A', name: 'אברהם' }, { id: 'B', name: 'ברוך' }];
+    const split = planForecast({ ...base, team, openLeaves: [task('1', null, 960), task('2', null, 960)] });
+    expect(split.endDate).toBe('2026-12-08');
+    expect(split.people.map(p => p.projectMin)).toEqual([960, 960]);
+    // לאברהם יש עוד יום עבודה בפרויקט אחר
+    const busy = planForecast({ ...base, openLeaves: [task('1', 'A', 480), task('9', 'A', 480, { projectId: 'Q' })] });
+    expect(busy.people[0]).toMatchObject({ name: 'אברהם', projectMin: 480, otherMin: 480 });
+    expect(busy.endDate).toBe('2026-12-08');
+    // בלי משימות פתוחות: הפרויקט גמור
+    expect(planForecast({ ...base, openLeaves: [] })).toMatchObject({ status: 'done', endDate: null });
+  });
+
+  it('API: מרווח ותאריך יעד נשמרים, תחזית לא סופרת משימת־אב פעמיים', async () => {
+    const s = await setup();
+    const m = await s.login('m@test.com');
+    const e = await s.login('e@test.com');
+    const p = (await m.post('/api/projects').send({ name: 'אתר הישיבה', targetDate: '2027-06-01' }).expect(201)).body;
+    expect(p).toMatchObject({ bufferPct: 15, targetDate: '2027-06-01' });
+    await m.put(`/api/projects/${p.id}`).send({ bufferPct: -5 }).expect(400);
+    expect((await m.put(`/api/projects/${p.id}`).send({ bufferPct: 20 }).expect(200)).body).toMatchObject({ bufferPct: 20, targetDate: '2027-06-01' });
+    await e.put(`/api/projects/${p.id}`).send({ bufferPct: 0 }).expect(403);
+
+    const parent = (await m.post('/api/tasks').send({ title: 'מסך הרשמה', projectId: p.id, assigneeId: s.empId, estimateMin: 600 }).expect(201)).body;
+    await m.post('/api/tasks').send({ title: 'טופס', projectId: p.id, assigneeId: s.empId, estimateMin: 120 }).expect(201)
+      .then(r => s.db.run('UPDATE tasks SET parent_id=? WHERE id=?', [parent.id, r.body.id]));
+    await m.post('/api/tasks').send({ title: 'בדיקות', projectId: p.id, open: true, estimateMin: 60 }).expect(201);
+
+    const f = (await e.get(`/api/projects/${p.id}/forecast`).expect(200)).body;
+    expect(f).toMatchObject({ openTasks: 2, remainingMin: 180, bufferPct: 20, remainingWithBufferMin: 216, ratio: 1, targetDate: '2027-06-01' });
+    expect(f.people).toEqual([expect.objectContaining({ name: 'דוד בדיקה', projectMin: 180 })]);
+    expect(['on_track', 'tight', 'late']).toContain(f.status);
+
+    await m.put(`/api/projects/${p.id}`).send({ active: false }).expect(200);
+    await e.get(`/api/projects/${p.id}/forecast`).expect(404);
   });
 });

@@ -351,3 +351,10 @@ input.num{width:90px}
 .tl-bar i{display:block;height:100%;background:var(--a);border-radius:inherit}
 
 .learned{background:var(--a-c);color:var(--a-d);border-radius:var(--rad-md,12px);padding:8px 12px;margin:10px 0 0;font-size:13px}
+/* תחזית סיום לפרויקט */
+.forecast{border:1px solid var(--b);border-radius:var(--rad-md);padding:12px 14px;background:var(--a-c)}
+.forecast h4{margin:0 0 4px;font-size:15px;font-weight:600}
+.forecast .big{font-size:20px;font-weight:700;color:var(--a-d);margin:0}
+.forecast .facts{margin:0;padding-inline-start:18px;font-size:14px;line-height:1.7}
+.forecast .warn{color:var(--o-d)}
+.d-block{display:block}
