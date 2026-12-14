@@ -119,6 +119,45 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
       {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
     </select>
   );
+  // הצעת עובד מה-AI ישירות מהכרטיס (מנהל). בחירה בהצעה משייכת את המשימה מיד.
+  type AdvicePick = { employeeId: string; name: string; reason: string };
+  const [advice, setAdvice] = useState<{ taskId: string; picks?: AdvicePick[] } | null>(null);
+  const askAdvice = async (t: any) => {
+    setAdvice({ taskId: t.id });
+    try {
+      const r = await api<{ best: AdvicePick; alternatives: AdvicePick[] }>(`/tasks/${t.id}/suggest-assignee`, { body: {} });
+      setAdvice(a => (a?.taskId === t.id ? { taskId: t.id, picks: [r.best, ...r.alternatives] } : a));
+    } catch (e: any) {
+      setAdvice(a => (a?.taskId === t.id ? null : a));
+      notify(e.message, true);
+    }
+  };
+  const suggestBtn = (t: any) => isM && t.status !== 'DONE' && (
+    <button className="btn sm gh" onClick={() => askAdvice(t)} disabled={advice?.taskId === t.id && !advice?.picks}
+      title="ה-AI מציע עובד לפי ניסיון במשימות דומות, תפקיד ועומס">
+      {advice?.taskId === t.id && !advice?.picks ? 'ה-AI בודק…' : '✨ הצע עובד'}
+    </button>
+  );
+  const advicePanel = (t: any) => advice?.taskId === t.id && advice?.picks && (
+    <div className="advice" role="status">
+      <div className="advice-head">
+        <b>✨ הצעת ה-AI</b>
+        <button type="button" className="link close" onClick={() => setAdvice(null)} aria-label="סגירת ההצעה">✕</button>
+      </div>
+      {advice.picks!.map((p, i) => (
+        <div key={p.employeeId} className="advice-row">
+          <div>
+            <b>{i === 0 ? '⭐ ' : ''}{p.name}</b>
+            <p className="muted">{p.reason}</p>
+          </div>
+          <button type="button" className={'btn sm ' + (i === 0 ? 'go' : 'gh')} disabled={t.assigneeId === p.employeeId}
+            onClick={() => { setAdvice(null); run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { assigneeId: p.employeeId } }), `המשימה שויכה ל${p.name}`); }}>
+            {t.assigneeId === p.employeeId ? 'כבר אצלו/ה ✔' : 'לשייך'}
+          </button>
+        </div>
+      ))}
+    </div>
+  );
   const pinBtn = (t: any) => (
     <button className="btn sm gh" onClick={() => run(() => api(`/tasks/${t.id}/pin`, { body: { pinned: !t.pinned } }))}>{t.pinned ? 'בטל הקפצה' : '🔥 הקפץ'}</button>
   );
@@ -245,8 +284,9 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
               <div className="row">
                 <button className="btn sm go" onClick={() => claim(t)}>✋ אני לוקח/ת</button>
                 {splitBtn(t)}
-                {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
+                {isM && <>{pinBtn(t)}{suggestBtn(t)}{assignSelect(t)}</>}
               </div>
+              {advicePanel(t)}
             </div>
           ))}
         </div>
@@ -276,8 +316,9 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
                   </span>
                   {splitBtn(t)}
                   {st !== 'DONE' && <button className="btn sm gh" onClick={() => release(t)} title="המשימה תחזור ללוח הפתוח וכל אחד יוכל לקחת אותה">↩ החזר ללוח</button>}
-                  {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
+                  {isM && <>{pinBtn(t)}{suggestBtn(t)}{assignSelect(t)}</>}
                 </div>
+                {advicePanel(t)}
               </div>
             ))}
           </div>
