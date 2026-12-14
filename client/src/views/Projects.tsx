@@ -1,17 +1,26 @@
-import { ChangeEvent, FormEvent, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useRef, useState } from 'react';
 import { readFileText, SPEC_FILE_ACCEPT } from '../fileText';
 import { api } from '../api';
-import { useLoad } from '../util';
+import { useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
 /** פרויקטים ואפיון: ה-AI מפרק משימות לפי האפיון ששמור כאן. רק מנהל עורך; כל הצוות יכול לקרוא. */
 const SPEC_MAX = 100_000;
 
+const HEALTH: Record<string, string> = { EMPTY: 'אין משימות', NOT_STARTED: 'טרם התחיל', IN_PROGRESS: 'בתהליך', OVERDUE: 'יש איחורים', DONE: 'הושלם' };
+
 export default function Projects({ me }: { me: Me; stamp: number }) {
   const notify = useToast();
   const isM = me.role === 'MANAGER';
-  const { data: projects, error, reload } = useLoad<any[]>(() => api('/projects'), []);
+  const { data: projects, error, reload, setData: setProjects } = useLoad<any[]>(() => api('/projects'), []);
+  // סיכום המצב מתעדכן ברקע אחרי שמשימה הושלמה: מקבלים את הפרויקט המעודכן בלי לרענן
+  const onStatus = useCallback((p: any) => setProjects(list => list && list.map(x => (x.id === p.id ? p : x))), [setProjects]);
+  useSocketEvent('project:status', onStatus);
+  const refreshStatus = async (id: string) => {
+    try { onStatus(await api(`/projects/${id}/status/refresh`, { method: 'POST', body: {} })); }
+    catch (err: any) { notify(err.message, true); }
+  };
   const [editing, setEditing] = useState<{ id: string | null; name: string; spec: string; active: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   // טקסט שנקרא מקובץ, כשכבר יש אפיון: מחכה להחלטה אם להחליף או להוסיף בסוף
@@ -112,8 +121,29 @@ export default function Projects({ me }: { me: Me; stamp: number }) {
         <details key={p.id} className="card">
           <summary>
             <b>{p.name}</b> {!p.active && <span className="tag">לא פעיל</span>}{' '}
-            <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווי אפיון` : 'אין אפיון'}</span>
+            <span className={'tag'}>{HEALTH[p.progress.health]}</span>{' '}
+            <span className="muted">· {p.progress.total ? `${p.progress.done} מתוך ${p.progress.total} משימות (${p.progress.percent}%)` : 'אין משימות'}</span>
+            {p.progress.total > 0 && <div className="bar mt-xs" role="progressbar" aria-valuenow={p.progress.percent} aria-valuemin={0} aria-valuemax={100} aria-label={`התקדמות ${p.name}`}><i style={{ width: `${p.progress.percent}%` }} /></div>}
           </summary>
+          <h4 className="mt-s">מצב הפרויקט</h4>
+          <p className="muted">
+            {p.progress.total > 0 && `${p.progress.todo} לביצוע · ${p.progress.doing} בתהליך · ${p.progress.done} הושלמו${p.progress.overdue ? ` · ${p.progress.overdue} באיחור` : ''}`}
+          </p>
+          {p.aiStatus.summary
+            ? <p className="pre">{p.aiStatus.summary}</p>
+            : <p className="muted">{p.aiStatus.enabled ? 'הסיכום יופיע אחרי שמשימה בפרויקט תושלם.' : 'סיכום אוטומטי בעזרת AI לא הוגדר בשרת.'}</p>}
+          {p.aiStatus.remaining.length > 0 && (
+            <>
+              <b>מה נשאר:</b>
+              <ul>{p.aiStatus.remaining.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>
+            </>
+          )}
+          <p className="muted">
+            {p.aiStatus.updating ? '⏳ מעדכן את הסיכום…' : p.aiStatus.updatedAt && `הסיכום עודכן ${new Date(p.aiStatus.updatedAt).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' })}`}
+            {p.aiStatus.error && <span className="dn" role="alert"> · העדכון האחרון נכשל: {p.aiStatus.error}</span>}
+            {isM && p.aiStatus.enabled && !p.aiStatus.updating && <> <button className="btn sm gh" onClick={() => refreshStatus(p.id)}>🔄 עדכן עכשיו</button></>}
+          </p>
+          <h4>אפיון <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווים` : 'אין אפיון'}</span></h4>
           <p className="pre mt-s mb-s">{p.spec || <span className="muted">לא נכתב אפיון.</span>}</p>
           {isM && <button className="btn sm gh" onClick={() => setEditing({ id: p.id, name: p.name, spec: p.spec, active: p.active })}>✏️ עריכה</button>}
         </details>

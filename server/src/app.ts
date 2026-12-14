@@ -12,6 +12,7 @@ import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
 import { dayInfo } from './services/calendar';
 import { Splitter, SplitError } from './services/aiSplit';
+import { StatusUpdater, StatusError } from './services/aiStatus';
 import { applyStopDecisions, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
@@ -24,6 +25,8 @@ export interface AppConfig {
   clientDir?: string;
   /** פירוק משימות בעזרת AI. בלי splitter (אין ANTHROPIC_API_KEY) הכפתור מחזיר הודעה שהשירות לא הוגדר. */
   splitter?: Splitter | null;
+  /** עדכון סיכום מצב הפרויקט בעזרת AI אחרי שמשימה הושלמה. בלי מעדכן הסטטוס המחושב (אחוזים) ממשיך לעבוד. */
+  statusUpdater?: StatusUpdater | null;
 }
 type User = { id: string; role: 'EMPLOYEE' | 'MANAGER'; name: string };
 
@@ -310,7 +313,7 @@ export function createApp(cfg: AppConfig) {
       id: t.id, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
       dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, open: !t.assignee_id,
       claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
-      projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
+      doneNote: t.done_note ?? null, projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
     };
   }
   const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
@@ -332,6 +335,7 @@ export function createApp(cfg: AppConfig) {
     assigneeId: z.string().nullable().optional(), // מנהל בלבד; null = פתוחה לכולם
     open: z.boolean().optional(), // כל עובד יכול ליצור משימה פתוחה לכולם
     projectId: z.string().nullable().optional(),
+    doneNote: z.string().trim().max(2000).nullable().optional(), // "מה בוצע": תקציר אופציונלי בסיום משימה
   });
   const checkProject = (id: string | null | undefined) => {
     if (id && !db.get('SELECT 1 x FROM projects WHERE id=?', [id])) throw new HttpError(400, 'הפרויקט לא נמצא.');
@@ -429,11 +433,14 @@ export function createApp(cfg: AppConfig) {
     // משימה שהושלמה או עברה לאחראי אחר: השעונים שרצים עליה נעצרים
     if ((b.status === 'DONE' && t.status !== 'DONE') || assignee !== t.assignee_id) stopAllOnTask(db, t.id);
     checkProject(b.projectId);
-    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=? WHERE id=?', [
+    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=?,done_note=? WHERE id=?', [
       b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
-      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId, t.id,
+      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId,
+      b.doneNote === undefined ? t.done_note : b.doneNote || null, t.id,
     ]);
     const out = taskFor(t.id, res);
+    // משימה שהושלמה: מעדכנים ברקע את סיכום מצב הפרויקט, בלי להעכב את התשובה
+    if (b.status === 'DONE' && t.status !== 'DONE' && out.projectId) requestStatusUpdate(out.projectId, t.id);
     if (assignee !== t.assignee_id) {
       audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
       emitTask(assignee ? 'task:claimed' : 'task:open', out);
@@ -482,7 +489,85 @@ export function createApp(cfg: AppConfig) {
   });
 
   // ---------- פרויקטים ופירוק משימות בעזרת AI ----------
-  const projectOut = (p: Row) => ({ id: p.id, name: p.name, spec: p.spec, active: !!p.active, updatedAt: p.updated_at });
+  // ----- מצב הפרויקט: אחוזים מחושבים מהמשימות, וסיכום מילולי ש-AI מעדכן אחרי כל משימה שהושלמה -----
+  /** סופרים רק משימות־עלה: משימת אב שפורקה לא נספרת פעם נוספת מעל תתי־המשימות שלה */
+  const LEAF = 'NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)';
+  function projectProgress(id: string) {
+    const today = localDay(new Date());
+    const rows = db.all(`SELECT t.status, t.due_date FROM tasks t WHERE t.project_id=? AND ${LEAF}`, [id]);
+    const done = rows.filter(r => r.status === 'DONE').length;
+    const doing = rows.filter(r => r.status === 'DOING').length;
+    const overdue = rows.filter(r => r.status !== 'DONE' && r.due_date && r.due_date < today).length;
+    const total = rows.length;
+    const health = total === 0 ? 'EMPTY' : done === total ? 'DONE' : overdue > 0 ? 'OVERDUE' : done + doing > 0 ? 'IN_PROGRESS' : 'NOT_STARTED';
+    return { total, done, doing, todo: total - done - doing, overdue, percent: total ? Math.round((done / total) * 100) : 0, health };
+  }
+  type StatusJob = { running: boolean; queue: Set<string>; force: boolean };
+  const statusJobs = new Map<string, StatusJob>();
+  const statusRuns = new Set<Promise<void>>();
+  const parseRemaining = (raw: unknown): string[] => {
+    try { const v = JSON.parse(String(raw ?? '[]')); return Array.isArray(v) ? v.map(String) : []; } catch { return []; }
+  };
+  const projectOut = (p: Row) => ({
+    id: p.id, name: p.name, spec: p.spec, active: !!p.active, updatedAt: p.updated_at,
+    progress: projectProgress(p.id),
+    aiStatus: {
+      summary: p.status_summary ?? null, remaining: parseRemaining(p.status_remaining), updatedAt: p.status_updated_at ?? null,
+      error: p.status_error ?? null, updating: !!statusJobs.get(p.id)?.running, enabled: !!cfg.statusUpdater,
+    },
+  });
+  const emitProject = (id: string) => {
+    const p = db.get('SELECT * FROM projects WHERE id=?', [id]);
+    if (p) cfg.io?.to('all').emit('project:status', projectOut(p));
+  };
+  /** מבקשים עדכון סטטוס. השלמות שמגיעות בזמן שעדכון רץ מצטברות לסבב אחד נוסף, כך שיש קריאה אחת ל-AI לכל גל משימות */
+  function requestStatusUpdate(projectId: string, taskId?: string) {
+    if (!cfg.statusUpdater) return;
+    const job = statusJobs.get(projectId) ?? { running: false, queue: new Set<string>(), force: false };
+    statusJobs.set(projectId, job);
+    if (taskId) job.queue.add(taskId); else job.force = true;
+    if (job.running) return;
+    job.running = true;
+    const run = (async () => {
+      emitProject(projectId);
+      while (job.queue.size || job.force) {
+        const ids = [...job.queue];
+        job.queue.clear();
+        job.force = false;
+        try { await updateProjectStatus(projectId, ids); }
+        catch (e) {
+          const msg = e instanceof StatusError ? e.message : 'עדכון הסטטוס נכשל.';
+          if (!(e instanceof StatusError)) console.error('project status update failed', e);
+          db.run('UPDATE projects SET status_error=? WHERE id=?', [msg, projectId]);
+        }
+      }
+    })().finally(() => { job.running = false; statusRuns.delete(run); emitProject(projectId); });
+    statusRuns.add(run);
+  }
+  async function updateProjectStatus(projectId: string, taskIds: string[]) {
+    const p = db.get('SELECT * FROM projects WHERE id=?', [projectId]);
+    if (!p || !cfg.statusUpdater) return;
+    const completed = taskIds
+      .map(id => db.get('SELECT * FROM tasks WHERE id=? AND project_id=? AND status=\'DONE\'', [id, projectId]))
+      .filter((t): t is Row => !!t)
+      .map(t => ({
+        id: t.id as string, title: t.title as string, description: t.description as string | null, doneNote: (t.done_note as string | null) ?? null,
+        comments: db.all(`${COMMENT_SELECT} WHERE c.task_id=? ORDER BY c.created_at, c.rowid`, [t.id]).map(c => ({ author: c.author_name as string, body: c.body as string })),
+      }));
+    const skip = new Set(completed.map(c => c.id));
+    const doneTitles = db.all(`SELECT t.id, t.title FROM tasks t WHERE t.project_id=? AND t.status='DONE' AND ${LEAF} ORDER BY t.created_at DESC LIMIT 60`, [projectId])
+      .filter(r => !skip.has(r.id)).map(r => r.title as string);
+    const today = localDay(new Date());
+    const openTasks = db.all(`SELECT t.title, t.status, t.due_date FROM tasks t WHERE t.project_id=? AND t.status<>'DONE' AND ${LEAF} ORDER BY t.priority DESC, t.created_at LIMIT 40`, [projectId])
+      .map(r => ({ title: r.title as string, status: r.status as string, overdue: !!r.due_date && r.due_date < today }));
+    const result = await cfg.statusUpdater({
+      projectName: p.name, spec: p.spec, previousSummary: p.status_summary ?? null, previousRemaining: parseRemaining(p.status_remaining),
+      completed: completed.map(({ id: _id, ...c }) => c), doneTitles, openTasks,
+    });
+    db.run('UPDATE projects SET status_summary=?,status_remaining=?,status_updated_at=?,status_error=NULL WHERE id=?', [
+      result.summary, JSON.stringify(result.remaining), new Date().toISOString(), projectId,
+    ]);
+  }
   const projectBody = z.object({
     name: z.string().trim().min(1, 'חסר שם לפרויקט').max(120),
     spec: z.string().max(SPEC_MAX, 'האפיון ארוך מדי (עד 100,000 תווים)').default(''),
@@ -508,6 +593,14 @@ export function createApp(cfg: AppConfig) {
     db.run('UPDATE projects SET name=?,spec=?,active=?,updated_at=? WHERE id=?', [next.name, next.spec, next.active, new Date().toISOString(), p.id]);
     audit(me(res).id, 'project', p.id, 'update', { name: p.name, specLength: p.spec.length, active: !!p.active }, { name: next.name, specLength: next.spec.length, active: !!next.active });
     res.json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [p.id])!));
+  });
+
+  api.post('/projects/:id/status/refresh', manager, (req, res) => {
+    const p = db.get('SELECT id FROM projects WHERE id=?', [req.params.id]);
+    if (!p) throw new HttpError(404, 'הפרויקט לא נמצא.');
+    if (!cfg.statusUpdater) throw new HttpError(503, 'עדכון סטטוס בעזרת AI עדיין לא הוגדר בשרת (חסר ANTHROPIC_API_KEY).');
+    requestStatusUpdate(p.id);
+    res.status(202).json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [p.id])!));
   });
 
   /** מי רשאי לפרק משימה: מנהל, האחראי עליה, או מי שהעלה משימה שעדיין פתוחה לכולם */
@@ -834,5 +927,7 @@ export function createApp(cfg: AppConfig) {
     res.status(500).json({ error: 'אירעה שגיאה בשרת.' });
   });
 
-  return app;
+  /** מחכה שכל עדכוני הסטטוס שרצים ברקע יסתיימו (לבדיקות ולכיבוי מסודר) */
+  const statusIdle = async () => { while (statusRuns.size) await Promise.allSettled([...statusRuns]); };
+  return Object.assign(app, { statusIdle });
 }

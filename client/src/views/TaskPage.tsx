@@ -29,7 +29,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
 
   const canEdit = !!task && (isM || task.assigneeId === me.id);
-  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string } | null>(null);
+  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; doneNote: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   // ממלאים את הטופס פעם אחת כשהמשימה נטענת
@@ -37,13 +37,14 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
     if (task && !form) {
       setForm({
         title: task.title, description: task.description ?? '', status: task.status, priority: task.priority,
-        dueDate: task.dueDate ?? '', projectId: task.projectId ?? '', assigneeId: task.assigneeId ?? OPEN,
+        dueDate: task.dueDate ?? '', projectId: task.projectId ?? '', assigneeId: task.assigneeId ?? OPEN, doneNote: task.doneNote ?? '',
       });
     }
   }, [task, form]);
   const dirty = !!task && !!form && (
     form.title !== task.title || form.description !== (task.description ?? '') || form.status !== task.status || form.priority !== task.priority ||
-    form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN)
+    form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN) ||
+    form.doneNote !== (task.doneNote ?? '')
   );
 
   const save = async (e: FormEvent) => {
@@ -54,6 +55,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
       const body: Record<string, unknown> = {
         title: form.title, description: form.description.trim() || null, status: form.status, priority: form.priority,
         dueDate: form.dueDate || null, projectId: form.projectId || null,
+        doneNote: form.doneNote.trim() || null,
       };
       if (isM) body.assigneeId = form.assigneeId === OPEN ? null : form.assigneeId;
       const out = await api(`/tasks/${taskId}`, { method: 'PATCH', body });
@@ -132,6 +134,13 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
               </label>
               <label>תאריך יעד<input type="date" value={form.dueDate} onChange={e => set({ dueDate: e.target.value })} /></label>
             </div>
+            {form.status === 'DONE' && (
+              <label>מה בוצע (אופציונלי)
+                <textarea value={form.doneNote} onChange={e => set({ doneNote: e.target.value })} maxLength={2000} rows={3}
+                  placeholder="כמה מילים על מה שנעשה בפועל ומה אולי נשאר. זה עוזר לעדכן אוטומטית את מצב הפרויקט." />
+                <small className="muted">אם לא תכתבו, ה-AI יסתמך על הכותרת, התיאור והשיחה על המשימה.</small>
+              </label>
+            )}
             <div className="row2">
               <label>פרויקט
                 <select value={form.projectId} onChange={e => set({ projectId: e.target.value })}>

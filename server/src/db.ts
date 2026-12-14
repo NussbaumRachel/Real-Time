@@ -79,6 +79,14 @@ function migrate(db: DB) {
   const names = new Set(db.all('PRAGMA table_info(tasks)').map(c => c.name));
   if (!names.has('project_id')) db.run('ALTER TABLE tasks ADD COLUMN project_id TEXT');
   if (!names.has('parent_id')) db.run('ALTER TABLE tasks ADD COLUMN parent_id TEXT');
+  // "מה בוצע": תקציר אופציונלי שהעובד כותב בסיום משימה, ומזין את סיכום המצב של הפרויקט
+  if (!names.has('done_note')) db.run('ALTER TABLE tasks ADD COLUMN done_note TEXT');
+  // סיכום מצב הפרויקט שה-AI מעדכן אחרי כל משימה שהושלמה
+  const pnames = new Set(db.all('PRAGMA table_info(projects)').map(c => c.name));
+  if (!pnames.has('status_summary')) db.run('ALTER TABLE projects ADD COLUMN status_summary TEXT');
+  if (!pnames.has('status_remaining')) db.run('ALTER TABLE projects ADD COLUMN status_remaining TEXT');
+  if (!pnames.has('status_updated_at')) db.run('ALTER TABLE projects ADD COLUMN status_updated_at TEXT');
+  if (!pnames.has('status_error')) db.run('ALTER TABLE projects ADD COLUMN status_error TEXT');
 }
 
 const SCHEMA = `
