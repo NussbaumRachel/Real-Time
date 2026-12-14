@@ -7,6 +7,7 @@ import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
 import Projects from './views/Projects';
 import Reports from './views/Reports';
+import TaskTimeReport from './views/TaskTimeReport';
 import Requests from './views/Requests';
 import Team from './views/Team';
 import Payroll from './views/Payroll';
@@ -23,6 +24,7 @@ const TABS = [
   { id: 'tasks', label: 'משימות', icon: 'task_alt', all: true },
   { id: 'projects', label: 'פרויקטים', icon: 'folder_open', all: true },
   { id: 'reports', label: 'דוחות', icon: 'bar_chart', all: true },
+  { id: 'task-time', label: 'זמן משימות', icon: 'timer', all: true },
   { id: 'requests', label: 'בקשות', icon: 'event_note', all: true },
   { id: 'team', label: 'דשבורד צוות', icon: 'groups', all: false },
   { id: 'payroll', label: 'שכר', icon: 'payments', all: false },
@@ -142,9 +144,19 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   useSocketEvent('task:pinned', useCallback((t: any) => { notify(t.open ? `🔥 משימה פתוחה הוקפצה: ${t.title}` : `🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
   useSocketEvent('request:decided', useCallback((r: any) => { notify(r.status === 'APPROVED' ? 'הבקשה שלך אושרה ✔' : 'הבקשה שלך נדחתה', r.status !== 'APPROVED'); bump(); }, [notify, bump]));
   useSocketEvent('task-timer:stopped', useCallback((p: any) => { notify(p.message); bump(); }, [notify, bump]));
+  // כל תתי־המשימות של משימה שלי הושלמו: מציעים לסמן גם אותה
+  const [allDone, setAllDone] = useState<{ taskId: string; title: string; total: number } | null>(null);
+  useSocketEvent('task:subtasks-done', useCallback((p: any) => { setAllDone(p); bump(); }, [bump]));
+  const completeParent = async () => {
+    const p = allDone!;
+    setAllDone(null);
+    try { await api(`/tasks/${p.taskId}`, { method: 'PATCH', body: { status: 'DONE' } }); notify(`"${p.title}" סומנה כהושלמה ✔`); }
+    catch (e: any) { notify(e.message, true); }
+    bump();
+  };
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
   return (
     <>
       <aside>
@@ -168,6 +180,15 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         </div>
       </aside>
       <main><View me={me} stamp={stamp} focusTaskId={focusTaskId} onFocusHandled={clearFocus} /></main>
+      {allDone && !question && (
+        <Modal title="כל תתי־המשימות הושלמו 🎉" onClose={() => setAllDone(null)}>
+          <p>כל {allDone.total} תתי־המשימות של <b>"{allDone.title}"</b> הושלמו. לסמן גם אותה כהושלמה?</p>
+          <div className="btns">
+            <button className="btn sm go" onClick={completeParent}>✔ לסמן כהושלמה</button>
+            <button className="btn sm gh" onClick={() => setAllDone(null)}>לא עכשיו</button>
+          </div>
+        </Modal>
+      )}
       {question && (
         <Modal title={`שאלה על המשימה "${question.taskTitle}"`} onClose={() => setQuestions(l => l.slice(1))}>
           <p className="muted"><b>{question.authorName}</b> שואל/ת אותך:</p>

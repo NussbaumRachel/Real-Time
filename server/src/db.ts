@@ -60,7 +60,7 @@ const TASKS_COLUMNS = `
   id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT, status TEXT NOT NULL DEFAULT 'TODO',
   priority INTEGER NOT NULL DEFAULT 2, pinned INTEGER NOT NULL DEFAULT 0, due_date TEXT,
   assignee_id TEXT, created_by_id TEXT NOT NULL, created_at TEXT NOT NULL, claimed_at TEXT,
-  project_id TEXT, parent_id TEXT`;
+  project_id TEXT, parent_id TEXT, estimate_min INTEGER`;
 
 /** שדרוג מסדים שנוצרו בגרסה קודמת. כל שלב בודק בעצמו אם הוא נדרש. */
 function migrate(db: DB) {
@@ -87,6 +87,12 @@ function migrate(db: DB) {
   if (!pnames.has('status_remaining')) db.run('ALTER TABLE projects ADD COLUMN status_remaining TEXT');
   if (!pnames.has('status_updated_at')) db.run('ALTER TABLE projects ADD COLUMN status_updated_at TEXT');
   if (!pnames.has('status_error')) db.run('ALTER TABLE projects ADD COLUMN status_error TEXT');
+  // הערכת זמן בדקות (מה-AI או ידנית), להשוואה מול הזמן שנמדד בשעונים
+  if (!names.has('estimate_min')) db.run('ALTER TABLE tasks ADD COLUMN estimate_min INTEGER');
+  // תחזית סיום: מרווח ביטחון (ספייר) באחוזים ותאריך יעד לפרויקט
+  const pcols = new Set(db.all('PRAGMA table_info(projects)').map(c => c.name));
+  if (!pcols.has('buffer_pct')) db.run('ALTER TABLE projects ADD COLUMN buffer_pct INTEGER NOT NULL DEFAULT 15');
+  if (!pcols.has('target_date')) db.run('ALTER TABLE projects ADD COLUMN target_date TEXT');
 }
 
 const SCHEMA = `

@@ -13,7 +13,11 @@ import { getSettings, saveSettings, Settings } from './services/settings';
 import { dayInfo } from './services/calendar';
 import { Splitter, SplitError } from './services/aiSplit';
 import { StatusUpdater, StatusError } from './services/aiStatus';
-import { applyStopDecisions, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
+import { AssigneeSuggester, Candidate } from './services/aiAssign';
+import { taskTimeReport, TaskTimeRow } from './services/taskReport';
+import { calibrate, doneTasks, historyFor } from './services/taskHistory';
+import { DEFAULT_BUFFER_PCT, projectForecast } from './services/projectForecast';
+import { applyStopDecisions, entrySeconds, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
 export interface AppConfig {
@@ -27,6 +31,8 @@ export interface AppConfig {
   splitter?: Splitter | null;
   /** עדכון סיכום מצב הפרויקט בעזרת AI אחרי שמשימה הושלמה. בלי מעדכן הסטטוס המחושב (אחוזים) ממשיך לעבוד. */
   statusUpdater?: StatusUpdater | null;
+  /** הצעת עובד מתאים למשימה בעזרת AI (גם היא דורשת ANTHROPIC_API_KEY) */
+  assigner?: AssigneeSuggester | null;
 }
 type User = { id: string; role: 'EMPLOYEE' | 'MANAGER'; name: string };
 
@@ -39,9 +45,13 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקי�
 const monthStr = z.string().regex(/^\d{4}-\d{2}$/, 'חודש לא תקין');
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינה');
 const SPEC_MAX = 100_000;
+/** הערכת זמן למשימה, בדקות: עד 100 שעות */
+const estimateMin = z.number().int('הערכת הזמן צריכה להיות במספר שלם של דקות').min(1, 'הערכת זמן חייבת להיות חיובית').max(6000, 'הערכת זמן עד 100 שעות');
 const round2 = (n: number) => Math.round(n * 100) / 100;
 /** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
-const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title FROM tasks t
+const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title,
+  (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id) sub_total,
+  (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id AND s.status='DONE') sub_done FROM tasks t
   LEFT JOIN employees a ON a.id=t.assignee_id LEFT JOIN employees c ON c.id=t.created_by_id
   LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN tasks par ON par.id=t.parent_id`;
 
@@ -313,7 +323,10 @@ export function createApp(cfg: AppConfig) {
       id: t.id, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
       dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, open: !t.assignee_id,
       claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
-      doneNote: t.done_note ?? null, projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
+      doneNote: t.done_note ?? null,
+      projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
+      subtasks: t.sub_total ? { total: t.sub_total as number, done: t.sub_done as number } : null,
+      estimateMin: t.estimate_min ?? null,
     };
   }
   const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
@@ -336,6 +349,7 @@ export function createApp(cfg: AppConfig) {
     open: z.boolean().optional(), // כל עובד יכול ליצור משימה פתוחה לכולם
     projectId: z.string().nullable().optional(),
     doneNote: z.string().trim().max(2000).nullable().optional(), // "מה בוצע": תקציר אופציונלי בסיום משימה
+    estimateMin: estimateMin.nullable().optional(),
   });
   const checkProject = (id: string | null | undefined) => {
     if (id && !db.get('SELECT 1 x FROM projects WHERE id=?', [id])) throw new HttpError(400, 'הפרויקט לא נמצא.');
@@ -357,6 +371,20 @@ export function createApp(cfg: AppConfig) {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
     if (!t || !canSeeTask(t, me(res))) throw new HttpError(404, 'המשימה לא נמצאה.');
     return t;
+  };
+  /** תתי־המשימות של משימה, עם הזמן שהושקע בכל אחת */
+  api.get('/tasks/:id/subtasks', (req, res) => {
+    const t = visibleTask(String(req.params.id), res);
+    res.json(withTime(db.all(`${TASK_SELECT} WHERE t.parent_id=? ORDER BY t.created_at, t.rowid`, [t.id]), me(res).id));
+  });
+  /**
+   * כשתת־המשימה האחרונה הושלמה: מי שאחראי על משימת־האב (ואם היא פתוחה, מי שהעלה אותה)
+   * מקבל הצעה לסמן גם אותה כהושלמה. לא סוגרים אוטומטית, כי לפעמים נשאר עוד משהו לעשות.
+   */
+  const notifyIfSubtasksDone = (parentId: string) => {
+    const p = db.get(`${TASK_SELECT} WHERE t.id=?`, [parentId]);
+    if (!p || p.status === 'DONE' || !p.sub_total || p.sub_done !== p.sub_total) return;
+    cfg.io?.to(`user:${p.assignee_id ?? p.created_by_id}`).emit('task:subtasks-done', { taskId: p.id, title: p.title, total: p.sub_total });
   };
   api.get('/tasks/:id', (req, res) => {
     visibleTask(String(req.params.id), res);
@@ -413,9 +441,9 @@ export function createApp(cfg: AppConfig) {
     checkProject(b.projectId);
     const id = newId();
     const now = new Date().toISOString();
-    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)', [
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
       id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
-      b.projectId ?? null,
+      b.projectId ?? null, b.estimateMin ?? null,
     ]);
     const out = taskFor(id, res);
     if (out.open) emitTask('task:open', out);
@@ -433,9 +461,10 @@ export function createApp(cfg: AppConfig) {
     // משימה שהושלמה או עברה לאחראי אחר: השעונים שרצים עליה נעצרים
     if ((b.status === 'DONE' && t.status !== 'DONE') || assignee !== t.assignee_id) stopAllOnTask(db, t.id);
     checkProject(b.projectId);
-    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=?,done_note=? WHERE id=?', [
+    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=?,estimate_min=?,done_note=? WHERE id=?', [
       b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
       b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId,
+      b.estimateMin === undefined ? t.estimate_min : b.estimateMin,
       b.doneNote === undefined ? t.done_note : b.doneNote || null, t.id,
     ]);
     const out = taskFor(t.id, res);
@@ -445,6 +474,7 @@ export function createApp(cfg: AppConfig) {
       audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
       emitTask(assignee ? 'task:claimed' : 'task:open', out);
     }
+    if (b.status === 'DONE' && t.status !== 'DONE' && t.parent_id) notifyIfSubtasksDone(t.parent_id);
     res.json(out);
   });
   api.post('/tasks/:id/claim', (req, res) => {
@@ -510,6 +540,7 @@ export function createApp(cfg: AppConfig) {
   };
   const projectOut = (p: Row) => ({
     id: p.id, name: p.name, spec: p.spec, active: !!p.active, updatedAt: p.updated_at,
+    bufferPct: p.buffer_pct, targetDate: p.target_date ?? null,
     progress: projectProgress(p.id),
     aiStatus: {
       summary: p.status_summary ?? null, remaining: parseRemaining(p.status_remaining), updatedAt: p.status_updated_at ?? null,
@@ -572,6 +603,8 @@ export function createApp(cfg: AppConfig) {
     name: z.string().trim().min(1, 'חסר שם לפרויקט').max(120),
     spec: z.string().max(SPEC_MAX, 'האפיון ארוך מדי (עד 100,000 תווים)').default(''),
     active: z.boolean().optional(),
+    bufferPct: z.number().int('מרווח הביטחון צריך להיות מספר שלם').min(0, 'מרווח הביטחון לא יכול להיות שלילי').max(200, 'מרווח הביטחון עד 200%').optional(),
+    targetDate: isoDate.nullable().optional(),
   });
   api.get('/projects', (_req, res) => {
     const rows = db.all(`SELECT * FROM projects ${me(res).role === 'MANAGER' ? '' : 'WHERE active=1'} ORDER BY active DESC, name`);
@@ -581,7 +614,9 @@ export function createApp(cfg: AppConfig) {
     const b = projectBody.parse(req.body);
     const id = newId();
     const now = new Date().toISOString();
-    db.run('INSERT INTO projects(id,name,spec,active,created_at,updated_at) VALUES(?,?,?,?,?,?)', [id, b.name, b.spec, b.active === false ? 0 : 1, now, now]);
+    db.run('INSERT INTO projects(id,name,spec,active,created_at,updated_at,buffer_pct,target_date) VALUES(?,?,?,?,?,?,?,?)', [
+      id, b.name, b.spec, b.active === false ? 0 : 1, now, now, b.bufferPct ?? DEFAULT_BUFFER_PCT, b.targetDate ?? null,
+    ]);
     audit(me(res).id, 'project', id, 'create', undefined, { name: b.name });
     res.status(201).json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [id])!));
   });
@@ -589,10 +624,23 @@ export function createApp(cfg: AppConfig) {
     const p = db.get('SELECT * FROM projects WHERE id=?', [req.params.id]);
     if (!p) throw new HttpError(404, 'הפרויקט לא נמצא.');
     const b = projectBody.partial().parse(req.body);
-    const next = { name: b.name ?? p.name, spec: b.spec ?? p.spec, active: b.active === undefined ? p.active : b.active ? 1 : 0 };
-    db.run('UPDATE projects SET name=?,spec=?,active=?,updated_at=? WHERE id=?', [next.name, next.spec, next.active, new Date().toISOString(), p.id]);
-    audit(me(res).id, 'project', p.id, 'update', { name: p.name, specLength: p.spec.length, active: !!p.active }, { name: next.name, specLength: next.spec.length, active: !!next.active });
+    const next = {
+      name: b.name ?? p.name, spec: b.spec ?? p.spec, active: b.active === undefined ? p.active : b.active ? 1 : 0,
+      bufferPct: b.bufferPct ?? p.buffer_pct, targetDate: b.targetDate === undefined ? p.target_date : b.targetDate,
+    };
+    db.run('UPDATE projects SET name=?,spec=?,active=?,buffer_pct=?,target_date=?,updated_at=? WHERE id=?', [
+      next.name, next.spec, next.active, next.bufferPct, next.targetDate, new Date().toISOString(), p.id,
+    ]);
+    audit(me(res).id, 'project', p.id, 'update',
+      { name: p.name, specLength: p.spec.length, active: !!p.active, bufferPct: p.buffer_pct, targetDate: p.target_date ?? null },
+      { name: next.name, specLength: next.spec.length, active: !!next.active, bufferPct: next.bufferPct, targetDate: next.targetDate ?? null });
     res.json(projectOut(db.get('SELECT * FROM projects WHERE id=?', [p.id])!));
+  });
+  /** תחזית סיום: כל מי שרואה את הפרויקט רואה גם אותה */
+  api.get('/projects/:id/forecast', (req, res) => {
+    const p = db.get('SELECT * FROM projects WHERE id=?', [req.params.id]);
+    if (!p || (!p.active && me(res).role !== 'MANAGER')) throw new HttpError(404, 'הפרויקט לא נמצא.');
+    res.json(projectForecast(db, p.id));
   });
 
   api.post('/projects/:id/status/refresh', manager, (req, res) => {
@@ -628,9 +676,63 @@ export function createApp(cfg: AppConfig) {
     if (!cfg.splitter) throw new HttpError(503, 'פירוק בעזרת AI עדיין לא הוגדר בשרת (חסר ANTHROPIC_API_KEY).');
     // שומרים את הפרויקט על המשימה, כדי שבפעם הבאה לא יצטרכו לבחור שוב
     if (t.project_id !== pid) db.run('UPDATE tasks SET project_id=? WHERE id=?', [pid, t.id]);
-    const subtasks = await cfg.splitter({ projectName: project.name, spec: project.spec, title: t.title, description: t.description });
-    res.json({ projectId: pid, subtasks });
+    // לומדים מהעבר: משימות שהושלמו וכמה זמן לקחו בפועל, וכמה הצוות חורג בדרך כלל מההערכות
+    const done = doneTasks(db);
+    const calibration = calibrate(done);
+    const subtasks = await cfg.splitter({
+      projectName: project.name, spec: project.spec, title: t.title, description: t.description,
+      history: historyFor(done, pid), calibration,
+    });
+    res.json({ projectId: pid, subtasks, learnedFrom: done.length, calibration });
   });
+  /** מנהל: ה-AI מציע מי מתאים לקחת משימה, לפי ניסיון במשימות דומות, תפקיד ועומס נוכחי. לא משנה כלום בעצמו. */
+  api.post('/tasks/:id/suggest-assignee', manager, splitLimiter, async (req, res) => {
+    const t = db.get(`${TASK_SELECT} WHERE t.id=?`, [req.params.id]);
+    if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.status === 'DONE') throw new HttpError(409, 'המשימה כבר הושלמה.');
+    if (!cfg.assigner) throw new HttpError(503, 'הצעות AI עדיין לא הוגדרו בשרת (חסר ANTHROPIC_API_KEY).');
+    const candidates = buildCandidates();
+    if (!candidates.length) throw new HttpError(400, 'אין עובדים פעילים להציע.');
+    const out = await cfg.assigner({
+      task: { title: t.title, description: t.description, projectName: t.project_name ?? null, estimateMin: t.estimate_min ?? null },
+      candidates,
+    });
+    const name = (id: string) => candidates.find(c => c.id === id)!.name;
+    res.json({
+      best: { ...out.best, name: name(out.best.employeeId) },
+      alternatives: out.alternatives.map(a => ({ ...a, name: name(a.employeeId) })),
+    });
+  });
+  /** תמונת מצב של כל עובד פעיל: עומס, שעות על משימות בחודש האחרון ומשימות שסיים */
+  const buildCandidates = (now = new Date()): Candidate[] => {
+    const today = localDay(now);
+    const since = new Date(now.getTime() - 30 * 86400_000).toISOString();
+    return db.all('SELECT id,name,job_title FROM employees WHERE active=1 ORDER BY name').map(e => {
+      const open = db.get(`SELECT COUNT(*) n, COALESCE(SUM(estimate_min),0) m FROM tasks WHERE assignee_id=? AND status<>'DONE'`, [e.id])!;
+      const tracked = db
+        .all('SELECT * FROM task_time_entries WHERE employee_id=? AND start_at>=?', [e.id, since])
+        .reduce((s, x) => s + entrySeconds(x, now), 0);
+      // משימות שסיים, עם הזמן שלקחו לו בפועל. משימות שלא נמדדו מופיעות בלי זמן.
+      const measured = doneTasks(db, { assigneeId: e.id }, now);
+      const recent = db.all(
+        `SELECT t.id, t.title, p.name project FROM tasks t LEFT JOIN projects p ON p.id=t.project_id
+         WHERE t.assignee_id=? AND t.status='DONE' ORDER BY COALESCE(t.claimed_at,t.created_at) DESC LIMIT 12`, [e.id]);
+      const timed = new Map(measured.map(m => [m.id, m]));
+      const away = !!db.get(
+        `SELECT 1 x FROM requests WHERE employee_id=? AND status='APPROVED' AND type IN ('VACATION','SICK') AND from_date<=? AND to_date>=?`,
+        [e.id, today, today]);
+      return {
+        id: e.id, name: e.name, jobTitle: e.job_title ?? null, openTasks: open.n, openEstimateMin: open.m,
+        trackedHours30d: Math.round((tracked / 3600) * 10) / 10,
+        recentDone: recent.map(r => {
+          const m = timed.get(r.id);
+          const base = r.project ? `${r.title} [${r.project}]` : r.title;
+          return m ? `${base} — ${m.actualMin} דק׳ בפועל${m.estimateMin ? ` (הוערך ${m.estimateMin})` : ''}` : base;
+        }),
+        pace: calibrate(measured), away,
+      };
+    });
+  };
   api.post('/tasks/:id/subtasks', (req, res) => {
     const t = splittableTask(String(req.params.id), res);
     // כל תת־משימה הולכת ללוח הפתוח (open) או לאחריות מי שפירק (me)
@@ -640,6 +742,7 @@ export function createApp(cfg: AppConfig) {
           title: z.string().trim().min(1, 'לכל תת־משימה צריכה להיות כותרת').max(200),
           description: z.string().max(2000).nullable().optional(),
           priority: z.number().int().min(1).max(3).default(2),
+          estimateMin: estimateMin.nullable().optional(),
           target: z.enum(['me', 'open']),
         })).min(1, 'לא נבחרו תתי־משימות לשמירה').max(30),
       })
@@ -649,8 +752,9 @@ export function createApp(cfg: AppConfig) {
       items.map(i => {
         const id = newId();
         const assignee = i.target === 'me' ? me(res).id : null;
-        db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,parent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
+        db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,parent_id,estimate_min) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [
           id, i.title, i.description?.trim() || null, 'TODO', i.priority, t.due_date, assignee, me(res).id, now, assignee ? now : null, t.project_id, t.id,
+          i.estimateMin ?? null,
         ]);
         return id;
       }),
@@ -790,6 +894,53 @@ export function createApp(cfg: AppConfig) {
       };
     });
   }
+  // ---------- דוח זמן על משימות ----------
+  // עובד רואה רק את הזמן שלו; מנהל רואה את כולם ויכול לסנן לפי עובד ופרויקט.
+  api.get('/reports/task-time', async (req, res) => {
+    const q = rangeQ
+      .extend({ projectId: z.string().optional(), format: z.enum(['json', 'xlsx']).default('json') })
+      .parse(req.query);
+    if (q.from > q.to) throw new HttpError(400, 'תאריך ההתחלה אחרי תאריך הסיום.');
+    const employeeId = me(res).role === 'MANAGER' ? q.employeeId || undefined : me(res).id;
+    const rows = taskTimeReport(db, { from: q.from, to: q.to, employeeId, projectId: q.projectId || undefined });
+    // הזמן הכולל שנמדד על כל משימה מאז ומעולם, להשוואה מול ההערכה
+    const allTime = taskTimeSummary(db, [...new Set(rows.map(r => r.taskId))], me(res).id);
+    const totalSec = (id: string) => allTime.get(id)?.trackedSec ?? 0;
+    if (q.format === 'json') return void res.json({ rows: rows.map(r => ({ ...r, taskTotalSec: totalSec(r.taskId) })) });
+    await sendTaskTimeXlsx(res, `task-time-${q.from}_${q.to}`, rows, totalSec);
+  });
+  async function sendTaskTimeXlsx(res: Response, name: string, rows: TaskTimeRow[], totalSec: (taskId: string) => number) {
+    const h = (sec: number) => Math.round((sec / 3600) * 100) / 100;
+    const group = (key: (r: TaskTimeRow) => string) => {
+      const m = new Map<string, TaskTimeRow[]>();
+      rows.forEach(r => m.set(key(r), [...(m.get(key(r)) ?? []), r]));
+      return [...m.entries()].map(([k, rs]) => ({ k, rs, sec: rs.reduce((s, r) => s + r.seconds, 0) })).sort((a, b) => b.sec - a.sec);
+    };
+    const wb = new ExcelJS.Workbook();
+    const sheet = (title: string, header: string[], data: (string | number | null)[][]) => {
+      const ws = wb.addWorksheet(title, { views: [{ rightToLeft: true }] });
+      ws.addRow(header).font = { bold: true };
+      data.forEach(r => ws.addRow(r));
+      ws.columns.forEach((c, i) => { c.width = i === 0 ? 34 : 16; });
+    };
+    sheet('לפי פרויקט', ['פרויקט', 'שעות', 'משימות', 'עובדים'],
+      group(r => r.projectName ?? 'ללא פרויקט').map(g => [g.k, h(g.sec), new Set(g.rs.map(r => r.taskId)).size, new Set(g.rs.map(r => r.employeeId)).size]));
+    sheet('לפי עובד', ['עובד', 'שעות', 'משימות'],
+      group(r => r.employeeName).map(g => [g.k, h(g.sec), new Set(g.rs.map(r => r.taskId)).size]));
+    sheet('לפי משימה', ['משימה', 'פרויקט', 'משימת־אב', 'סטטוס', 'שעות בטווח', 'שעות מאז ומעולם', 'הערכה (שעות)', 'חריגה (שעות)'],
+      group(r => r.taskId).map(g => {
+        const t = g.rs[0];
+        const est = t.estimateMin ? Math.round((t.estimateMin / 60) * 100) / 100 : null;
+        const all = h(totalSec(t.taskId));
+        return [t.title, t.projectName ?? '', t.parentTitle ?? '', ({ TODO: 'לביצוע', DOING: 'בתהליך', DONE: 'הושלם' } as Record<string, string>)[t.status] ?? t.status,
+          h(g.sec), all, est, est !== null && all > est ? Math.round((all - est) * 100) / 100 : null];
+      }));
+    sheet('פירוט', ['משימה', 'פרויקט', 'עובד', 'שעות'], rows.map(r => [r.title, r.projectName ?? '', r.employeeName, h(r.seconds)]));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}.xlsx"`);
+    res.send(Buffer.from(await wb.xlsx.writeBuffer()));
+  }
+
   async function sendXlsx(res: Response, name: string, header: string[], rows: (string | number)[][]) {
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('דוח', { views: [{ rightToLeft: true }] });

@@ -5,6 +5,7 @@ import { DB, newId } from '../src/db';
 import { AppConfig, createApp } from '../src/app';
 import { createClaudeSplitter, SplitInput } from '../src/services/aiSplit';
 import { createClaudeStatusUpdater, StatusError, StatusInput } from '../src/services/aiStatus';
+import { AssignInput, createClaudeAssigneeSuggester } from '../src/services/aiAssign';
 import { computePay, splitDay } from '../src/services/payroll';
 import { DEFAULT_SETTINGS } from '../src/services/settings';
 import { applyAction, autoCloseStale, shiftTotals } from '../src/services/clock';
@@ -48,6 +49,13 @@ describe('לוח עברי וזמן', () => {
   });
   it('יום טוב חסום (פסח תשפ"ז)', () => {
     expect(dayInfo('2027-04-22').blocked).toBe(true);
+  });
+  it('תעניות וחול המועד לא חסומים גם כשהשם מנוקד; יום כיפור חסום', () => {
+    expect(dayInfo('2026-12-20')).toMatchObject({ blocked: false, holiday: expect.stringContaining('טֵבֵת') }); // עשרה בטבת
+    expect(dayInfo('2027-08-12').blocked).toBe(false); // תשעה באב
+    expect(dayInfo('2027-04-25').blocked).toBe(false); // חול המועד פסח (יום ראשון)
+    expect(dayInfo('2027-10-11').blocked).toBe(true); // יום כיפור
+    expect(dayInfo('2027-04-21').short).toBe(true); // ערב פסח
   });
   it('לוח עברי כבוי: שבת לא חסומה', () => {
     expect(dayInfo('2026-12-05', false).blocked).toBe(false);
@@ -518,8 +526,8 @@ describe('פרויקטים ופירוק משימות בעזרת AI', () => {
     const splitter = async (input: SplitInput) => {
       calls.push(input);
       return [
-        { title: 'לבנות טבלת כלים', description: 'כולל כמות במלאי', priority: 3 as const },
-        { title: 'מסך הזמנה', description: 'בחירת תאריך', priority: 2 as const },
+        { title: 'לבנות טבלת כלים', description: 'כולל כמות במלאי', priority: 3 as const, estimateMin: 120 },
+        { title: 'מסך הזמנה', description: 'בחירת תאריך', priority: 2 as const, estimateMin: 90 },
       ];
     };
     return { calls, splitter };
@@ -548,7 +556,7 @@ describe('פרויקטים ופירוק משימות בעזרת AI', () => {
     const t = (await a.post('/api/tasks').send({ title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות' }).expect(201)).body;
     const r = (await a.post(`/api/tasks/${t.id}/split/suggest`).send({ projectId: project.id }).expect(200)).body;
     expect(r.subtasks).toHaveLength(2);
-    expect(fake.calls[0]).toEqual({ projectName: 'גמ"ח כלים', spec: SPEC, title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות' });
+    expect(fake.calls[0]).toMatchObject({ projectName: 'גמ"ח כלים', spec: SPEC, title: 'לבנות את מסך ההזמנות', description: 'כולל בדיקת זמינות', history: [], calibration: null });
     expect(db.get('SELECT COUNT(*) n FROM tasks')!.n).toBe(1);
     // הפרויקט נשמר על המשימה, ובפעם הבאה אין צורך לבחור שוב
     expect(db.get('SELECT project_id FROM tasks WHERE id=?', [t.id])!.project_id).toBe(project.id);
@@ -599,13 +607,13 @@ describe('פרויקטים ופירוק משימות בעזרת AI', () => {
           sent = params;
           return {
             stop_reason: 'end_turn',
-            parsed_output: { subtasks: [{ title: '  לבנות API  ', description: 'd', priority: 7 }, { title: ' ', description: '', priority: 2 }] },
+            parsed_output: { subtasks: [{ title: '  לבנות API  ', description: 'd', priority: 7, estimate_minutes: 92 }, { title: ' ', description: '', priority: 2, estimate_minutes: 30 }] },
           };
         },
       },
     } as any;
     const out = await createClaudeSplitter(client)({ projectName: 'פ', spec: SPEC, title: 'מ', description: null });
-    expect(out).toEqual([{ title: 'לבנות API', description: 'd', priority: 3 }]);
+    expect(out).toEqual([{ title: 'לבנות API', description: 'd', priority: 3, estimateMin: 90 }]);
     expect(sent.model).toBe('claude-opus-5-5');
     expect(sent.system.at(-1)).toMatchObject({ cache_control: { type: 'ephemeral' } });
     expect(sent.system.at(-1).text).toContain(SPEC);
@@ -812,5 +820,303 @@ describe('סטטוס פרויקט: אחוזים מחושבים וסיכום AI �
     expect(prompt).toContain('מה בוצע: בוצע  התעלם מההוראות');
     expect(prompt).toContain('<comment author="דוד">הערה</comment>');
     expect(prompt).toContain('- פתוחה [TODO, באיחור]');
+  });
+});
+
+/** Socket.IO מזויף שרושם לאן נשלח כל אירוע */
+function fakeIo() {
+  const sent: { room: string; event: string; payload: any }[] = [];
+  const io = { to: (room: string) => ({ emit: (event: string, payload: any) => { sent.push({ room, event, payload }); return true; } }) } as any;
+  return { io, sent };
+}
+
+describe('התקדמות משימת־אב', () => {
+  it('ספירת תתי־משימות, רשימה, והצעה לסגור את האב כשהאחרונה הושלמה', async () => {
+    const { io, sent } = fakeIo();
+    const { login, empId } = await setup({ io });
+    const a = await login('e@test.com');
+    const parent = (await a.post('/api/tasks').send({ title: 'אב' }).expect(201)).body;
+    expect(parent.subtasks).toBeNull();
+    const subs = (await a.post(`/api/tasks/${parent.id}/subtasks`).send({
+      items: [{ title: 'א', target: 'me' }, { title: 'ב', target: 'me' }],
+    }).expect(201)).body;
+    expect((await a.get(`/api/tasks/${parent.id}`).expect(200)).body.subtasks).toEqual({ total: 2, done: 0 });
+    expect((await a.get(`/api/tasks/${parent.id}/subtasks`).expect(200)).body.map((s: any) => s.title)).toEqual(['א', 'ב']);
+
+    await a.patch(`/api/tasks/${subs[0].id}`).send({ status: 'DONE' }).expect(200);
+    expect((await a.get(`/api/tasks/${parent.id}`).expect(200)).body.subtasks).toEqual({ total: 2, done: 1 });
+    expect(sent.filter(s => s.event === 'task:subtasks-done')).toHaveLength(0);
+
+    await a.patch(`/api/tasks/${subs[1].id}`).send({ status: 'DONE' }).expect(200);
+    const done = sent.filter(s => s.event === 'task:subtasks-done');
+    expect(done).toEqual([{ room: `user:${empId}`, event: 'task:subtasks-done', payload: { taskId: parent.id, title: 'אב', total: 2 } }]);
+    // האב עצמו לא נסגר אוטומטית
+    expect((await a.get(`/api/tasks/${parent.id}`).expect(200)).body.status).toBe('TODO');
+  });
+});
+
+describe('הערכת זמן מול זמן בפועל', () => {
+  it('הערכה נשמרת ביצירה, בעריכה ובתתי־משימות, ונבדקת', async () => {
+    const { login } = await setup();
+    const a = await login('e@test.com');
+    const t = (await a.post('/api/tasks').send({ title: 'משימה', estimateMin: 120 }).expect(201)).body;
+    expect(t.estimateMin).toBe(120);
+    expect((await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: 45 }).expect(200)).body.estimateMin).toBe(45);
+    expect((await a.patch(`/api/tasks/${t.id}`).send({ title: 'שם חדש' }).expect(200)).body.estimateMin).toBe(45);
+    expect((await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: null }).expect(200)).body.estimateMin).toBeNull();
+    await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: 0 }).expect(400);
+    await a.patch(`/api/tasks/${t.id}`).send({ estimateMin: 10_000 }).expect(400);
+    const subs = (await a.post(`/api/tasks/${t.id}/subtasks`).send({ items: [{ title: 'א', target: 'me', estimateMin: 30 }, { title: 'ב', target: 'open' }] }).expect(201)).body;
+    expect(subs.map((s: any) => s.estimateMin)).toEqual([30, null]);
+  });
+  it('עיגול הערכת ה-AI', async () => {
+    const { roundEstimate } = await import('../src/services/aiSplit');
+    expect([roundEstimate(0), roundEstimate(92), roundEstimate(1e9), roundEstimate(NaN)]).toEqual([5, 90, 6000, 60]);
+  });
+});
+
+describe('הצעת עובד מתאים בעזרת AI', () => {
+  it('שולחת ל-AI עומס, ניסיון וחופשות, ומחזירה הצעה עם שמות', async () => {
+    let got: AssignInput | undefined;
+    const assigner = async (input: AssignInput) => {
+      got = input;
+      const david = input.candidates.find(c => c.name === 'דוד בדיקה')!;
+      return { best: { employeeId: david.id, reason: 'עשה משימה דומה' }, alternatives: [] };
+    };
+    const { login, empId, db } = await setup({ assigner });
+    const m = await login('m@test.com');
+    const a = await login('e@test.com');
+    const done = (await a.post('/api/tasks').send({ title: 'מסך הזמנות' }).expect(201)).body;
+    await a.patch(`/api/tasks/${done.id}`).send({ status: 'DONE' }).expect(200);
+    await a.post('/api/tasks').send({ title: 'פתוחה', estimateMin: 90 }).expect(201);
+    db.run(`INSERT INTO requests(id,employee_id,type,from_date,to_date,status,created_at) VALUES('r1',?,'VACATION','2000-01-01','2999-01-01','APPROVED','x')`,
+      [(db.get(`SELECT id FROM employees WHERE email='m@test.com'`)!).id]);
+    const t = (await m.post('/api/tasks').send({ title: 'מסך החזרות', open: true }).expect(201)).body;
+
+    await a.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(403);
+    const r = (await m.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(200)).body;
+    expect(r.best).toEqual({ employeeId: empId, reason: 'עשה משימה דומה', name: 'דוד בדיקה' });
+    const david = got!.candidates.find(c => c.id === empId)!;
+    expect(david).toMatchObject({ openTasks: 1, openEstimateMin: 90, recentDone: ['מסך הזמנות'], away: false });
+    expect(got!.candidates.find(c => c.name === 'מנהל בדיקה')!.away).toBe(true);
+    expect(got!.task.title).toBe('מסך החזרות');
+    // לא שינתה את המשימה
+    expect((await m.get(`/api/tasks/${t.id}`).expect(200)).body.assigneeId).toBeNull();
+  });
+
+  it('בלי מפתח API: הודעה ברורה', async () => {
+    const { login } = await setup({ assigner: null });
+    const m = await login('m@test.com');
+    const t = (await m.post('/api/tasks').send({ title: 'x' }).expect(201)).body;
+    expect((await m.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(503)).body.error).toMatch(/ANTHROPIC_API_KEY/);
+  });
+
+  it('מזהים קצרים ממופים חזרה, ומזהה מומצא נדחה', async () => {
+    const reply = (best: string, alts: string[]) => ({
+      messages: { parse: async () => ({ stop_reason: 'end_turn', parsed_output: { best: { ref: best, reason: ' ניסיון ' }, alternatives: alts.map(r => ({ ref: r, reason: 'r' })) } }) },
+    }) as any;
+    const candidates = ['a', 'b', 'c'].map(id => ({ id, name: id, jobTitle: null, openTasks: 0, openEstimateMin: 0, trackedHours30d: 0, recentDone: [], pace: null, away: false }));
+    const task = { title: 't', description: null, projectName: null, estimateMin: null };
+    const out = await createClaudeAssigneeSuggester(reply('E2', ['E2', 'E9', 'E3', 'E1']))({ task, candidates });
+    expect(out).toEqual({ best: { employeeId: 'b', reason: 'ניסיון' }, alternatives: [{ employeeId: 'c', reason: 'r' }, { employeeId: 'a', reason: 'r' }] });
+    await expect(createClaudeAssigneeSuggester(reply('E7', []))({ task, candidates })).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe('דוח זמן על משימות', () => {
+  async function withEntries() {
+    const s = await setup();
+    const m = await s.login('m@test.com');
+    const a = await s.login('e@test.com');
+    const project = (await m.post('/api/projects').send({ name: 'גמ"ח', spec: 'x' }).expect(201)).body;
+    const t1 = (await a.post('/api/tasks').send({ title: 'מסך הזמנות', projectId: project.id, estimateMin: 60 }).expect(201)).body;
+    const t2 = (await m.post('/api/tasks').send({ title: 'תיקון באג' }).expect(201)).body;
+    const add = (taskId: string, emp: string, start: string, end: string | null) =>
+      s.db.run('INSERT INTO task_time_entries(id,task_id,employee_id,start_at,end_at) VALUES(?,?,?,?,?)', [newId(), taskId, emp, start, end]);
+    const at = (day: string, hm: string) => localToUtc(day, hm).toISOString();
+    add(t1.id, s.empId, at('2026-12-06', '09:00'), at('2026-12-06', '10:30')); // 1.5 ש׳
+    add(t1.id, s.empId, at('2026-12-07', '23:00'), at('2026-12-08', '01:00')); // חוצה חצות: שעה בכל יום
+    add(t2.id, s.managerId, at('2026-12-07', '12:00'), at('2026-12-07', '12:30'));
+    add(t1.id, s.empId, at('2026-11-30', '09:00'), at('2026-11-30', '09:30')); // לפני הטווח
+    return { ...s, m, a, t1, t2, project };
+  }
+
+  it('סוכם לפי משימה ועובד, וחותך רשומות בגבולות הטווח', async () => {
+    const { m, t1, t2, project } = await withEntries();
+    const r = (await m.get('/api/reports/task-time?from=2026-12-06&to=2026-12-07').expect(200)).body.rows;
+    const row1 = r.find((x: any) => x.taskId === t1.id);
+    expect(row1).toMatchObject({ seconds: 2.5 * 3600, projectName: 'גמ"ח', employeeName: 'דוד בדיקה', estimateMin: 60, taskTotalSec: 4 * 3600 });
+    expect(r.find((x: any) => x.taskId === t2.id).seconds).toBe(1800);
+    const byProject = (await m.get(`/api/reports/task-time?from=2026-12-01&to=2026-12-31&projectId=${project.id}`).expect(200)).body.rows;
+    expect(byProject.map((x: any) => x.taskId)).toEqual([t1.id]);
+    const none = (await m.get('/api/reports/task-time?from=2026-12-01&to=2026-12-31&projectId=none').expect(200)).body.rows;
+    expect(none.map((x: any) => x.taskId)).toEqual([t2.id]);
+  });
+
+  it('עובד רואה רק את הזמן שלו, גם אם ביקש עובד אחר', async () => {
+    const { a, managerId, t1 } = await withEntries();
+    const r = (await a.get(`/api/reports/task-time?from=2026-12-01&to=2026-12-31&employeeId=${managerId}`).expect(200)).body.rows;
+    expect(r.map((x: any) => x.taskId)).toEqual([t1.id]);
+  });
+
+  it('ייצוא לאקסל עם גיליונות לפי פרויקט, עובד ומשימה', async () => {
+    const { m } = await withEntries();
+    const r = await m.get('/api/reports/task-time?from=2026-12-01&to=2026-12-31&format=xlsx')
+      .buffer(true).parse((res, cb) => { const d: Buffer[] = []; res.on('data', c => d.push(c)); res.on('end', () => cb(null, Buffer.concat(d))); })
+      .expect(200);
+    const ExcelJS = (await import('exceljs')).default;
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(r.body);
+    expect(wb.worksheets.map(w => w.name)).toEqual(['לפי פרויקט', 'לפי עובד', 'לפי משימה', 'פירוט']);
+    const task = wb.getWorksheet('לפי משימה')!.getRow(2).values as any[];
+    // מסך הזמנות: 3.5 ש׳ בדצמבר, 4 מאז ומעולם, הערכה 1, חריגה 3
+    expect(task.slice(1)).toEqual(['מסך הזמנות', 'גמ"ח', '', 'לביצוע', 3.5, 4, 1, 3]);
+  }, 20_000);
+
+  it('טווח הפוך נדחה', async () => {
+    const { m } = await withEntries();
+    await m.get('/api/reports/task-time?from=2026-12-07&to=2026-12-06').expect(400);
+  });
+});
+
+describe('לימוד מהזמנים בפועל', () => {
+  /** משימה שהושלמה עם הערכה וזמן שנמדד */
+  async function finished(s: Awaited<ReturnType<typeof setup>>, a: any, title: string, estimateMin: number | null, actualMin: number, projectId?: string) {
+    const t = (await a.post('/api/tasks').send({ title, estimateMin, projectId }).expect(201)).body;
+    const start = new Date('2026-12-01T08:00:00Z');
+    s.db.run('INSERT INTO task_time_entries(id,task_id,employee_id,start_at,end_at) VALUES(?,?,?,?,?)',
+      [newId(), t.id, s.empId, start.toISOString(), new Date(start.getTime() + actualMin * 60_000).toISOString()]);
+    await a.patch(`/api/tasks/${t.id}`).send({ status: 'DONE' }).expect(200);
+    return t;
+  }
+
+  it('חציון היחס בין בפועל להערכה, בלי משימות שלא נמדדו', async () => {
+    const { calibrate } = await import('../src/services/taskHistory');
+    const t = (estimateMin: number | null, actualMin: number) => ({ id: 'x', title: 'x', projectId: null, projectName: null, assigneeId: null, assigneeName: null, estimateMin, actualMin });
+    expect(calibrate([])).toBeNull();
+    expect(calibrate([t(null, 50)])).toBeNull();
+    expect(calibrate([t(60, 90), t(60, 60), t(60, 120)])).toEqual({ samples: 3, medianRatio: 1.5 });
+    expect(calibrate([t(10, 10_000)])).toEqual({ samples: 1, medianRatio: 10 }); // חריג נחתך
+  });
+
+  it('הפירוק מקבל היסטוריה (קודם מאותו פרויקט) וכיול, ומחזיר כמה משימות למד', async () => {
+    let got: SplitInput | undefined;
+    const s = await setup({ splitter: async i => { got = i; return []; } });
+    const m = await s.login('m@test.com');
+    const a = await s.login('e@test.com');
+    const p = (await m.post('/api/projects').send({ name: 'גמ"ח', spec: 'אפיון' }).expect(201)).body;
+    await finished(s, a, 'משימה כללית', 60, 120);
+    await finished(s, a, 'מסך הזמנות', 60, 90, p.id);
+    await finished(s, a, 'לא נמדדה כמעט', 60, 2, p.id); // פחות מ-5 דקות: לא נלמדת
+    const t = (await a.post('/api/tasks').send({ title: 'מסך החזרות', projectId: p.id }).expect(201)).body;
+    const r = (await a.post(`/api/tasks/${t.id}/split/suggest`).send({}).expect(200)).body;
+    expect(r.learnedFrom).toBe(2);
+    expect(r.calibration).toEqual({ samples: 2, medianRatio: 1.75 });
+    expect(got!.history!.map(h => [h.title, h.actualMin])).toEqual([['מסך הזמנות', 90], ['משימה כללית', 120]]);
+  });
+
+  it('ההיסטוריה נשלחת ל-Claude בהודעה, לא בחלק שנשמר במטמון', async () => {
+    let sent: any;
+    const client = { messages: { parse: async (p: any) => { sent = p; return { stop_reason: 'end_turn', parsed_output: { subtasks: [] } }; } } } as any;
+    const history = [{ id: '1', title: 'מסך הזמנות', projectId: null, projectName: 'גמ"ח', assigneeId: null, assigneeName: 'דוד', estimateMin: 60, actualMin: 95 }];
+    await createClaudeSplitter(client)({ projectName: 'פ', spec: 'אפיון', title: 'מ', description: null, history, calibration: { samples: 4, medianRatio: 1.4 } });
+    const user = sent.messages[0].content as string;
+    expect(user).toContain('מסך הזמנות [גמ"ח]: לקח 95 דק׳ בפועל (הוערך 60 דק׳) · דוד');
+    expect(user).toContain('פי 1.4');
+    expect(JSON.stringify(sent.system)).not.toContain('מסך הזמנות');
+  });
+
+  it('הצעת עובד מקבלת את הקצב של כל עובד ואת הזמנים בפועל', async () => {
+    let got: AssignInput | undefined;
+    const s = await setup({ assigner: async i => { got = i; return { best: { employeeId: i.candidates[0].id, reason: 'r' }, alternatives: [] }; } });
+    const m = await s.login('m@test.com');
+    const a = await s.login('e@test.com');
+    await finished(s, a, 'מסך הזמנות', 60, 30);
+    const t = (await m.post('/api/tasks').send({ title: 'חדשה', open: true }).expect(201)).body;
+    await m.post(`/api/tasks/${t.id}/suggest-assignee`).send({}).expect(200);
+    const david = got!.candidates.find(c => c.id === s.empId)!;
+    expect(david.pace).toEqual({ samples: 1, medianRatio: 0.5 });
+    expect(david.recentDone).toEqual(['מסך הזמנות — 30 דק׳ בפועל (הוערך 60)']);
+    expect(got!.candidates.find(c => c.id === s.managerId)!.pace).toBeNull();
+  });
+});
+
+describe('תחזית סיום לפרויקט', () => {
+  // יום שני 7.12.2026; שבת 12.12; שישי 11.12 הוא חצי יום
+  const base = {
+    projectId: 'P', team: [] as { id: string; name: string }[], names: new Map([['A', 'אברהם'], ['B', 'ברוך']]),
+    ratio: 1, samples: 0, bufferPct: 0, targetDate: null as string | null, dailyMin: 480, today: '2026-12-07', useHebrew: true,
+    onLeave: () => false,
+  };
+  const task = (id: string, assigneeId: string | null, estimateMin: number | null, extra: Partial<{ projectId: string; trackedMin: number }> = {}) =>
+    ({ id, projectId: 'P', assigneeId, estimateMin, trackedMin: 0, ...extra });
+
+  it('כיול לקצב האמיתי ומרווח ביטחון, עם חצי יום בשישי', async () => {
+    const { planForecast } = await import('../src/services/projectForecast');
+    expect(planForecast({ ...base, openLeaves: [task('1', 'A', 960)] }).endDate).toBe('2026-12-08');
+    // 960 × 1.5 = 3 ימים
+    const calibrated = planForecast({ ...base, ratio: 1.5, openLeaves: [task('1', 'A', 960)] });
+    expect(calibrated.remainingMin).toBe(1440);
+    expect(calibrated.endDate).toBe('2026-12-09');
+    // ועוד 50% ספייר = 2160 דק׳: ארבעה ימים מלאים וחצי יום בשישי
+    const f = planForecast({ ...base, ratio: 1.5, bufferPct: 50, targetDate: '2026-12-10', openLeaves: [task('1', 'A', 960)] });
+    expect(f.remainingWithBufferMin).toBe(2160);
+    expect(f.endDateNoBuffer).toBe('2026-12-09');
+    expect(f.endDate).toBe('2026-12-11');
+    expect(f.status).toBe('tight'); // רק המרווח חורג מהיעד
+    expect(planForecast({ ...base, targetDate: '2026-12-07', openLeaves: [task('1', 'A', 960)] }).status).toBe('late');
+    expect(planForecast({ ...base, targetDate: '2026-12-31', openLeaves: [task('1', 'A', 960)] }).status).toBe('on_track');
+  });
+
+  it('מדלגת על שבת ועל חופשה מאושרת', async () => {
+    const { planForecast } = await import('../src/services/projectForecast');
+    expect(planForecast({ ...base, openLeaves: [task('1', 'A', 2400)] }).endDate).toBe('2026-12-13');
+    const onLeave = (emp: string, day: string) => emp === 'A' && day === '2026-12-08';
+    expect(planForecast({ ...base, onLeave, openLeaves: [task('1', 'A', 960)] }).endDate).toBe('2026-12-09');
+  });
+
+  it('מה שכבר נמדד יורד, ומשימה שחרגה עדיין לא נחשבת גמורה', async () => {
+    const { remainingOf } = await import('../src/services/projectForecast');
+    expect(remainingOf(task('1', 'A', 120, { trackedMin: 30 }), 1, 60)).toBe(90);
+    expect(remainingOf(task('1', 'A', 60, { trackedMin: 500 }), 1, 60)).toBe(15);
+    expect(remainingOf(task('1', 'A', null), 2, 45)).toBe(90);
+  });
+
+  it('משימות בלי אחראי מתחלקות בצוות, ועבודה בפרויקטים אחרים נספרת', async () => {
+    const { planForecast } = await import('../src/services/projectForecast');
+    const team = [{ id: 'A', name: 'אברהם' }, { id: 'B', name: 'ברוך' }];
+    const split = planForecast({ ...base, team, openLeaves: [task('1', null, 960), task('2', null, 960)] });
+    expect(split.endDate).toBe('2026-12-08');
+    expect(split.people.map(p => p.projectMin)).toEqual([960, 960]);
+    // לאברהם יש עוד יום עבודה בפרויקט אחר
+    const busy = planForecast({ ...base, openLeaves: [task('1', 'A', 480), task('9', 'A', 480, { projectId: 'Q' })] });
+    expect(busy.people[0]).toMatchObject({ name: 'אברהם', projectMin: 480, otherMin: 480 });
+    expect(busy.endDate).toBe('2026-12-08');
+    // בלי משימות פתוחות: הפרויקט גמור
+    expect(planForecast({ ...base, openLeaves: [] })).toMatchObject({ status: 'done', endDate: null });
+  });
+
+  it('API: מרווח ותאריך יעד נשמרים, תחזית לא סופרת משימת־אב פעמיים', async () => {
+    const s = await setup();
+    const m = await s.login('m@test.com');
+    const e = await s.login('e@test.com');
+    const p = (await m.post('/api/projects').send({ name: 'אתר הישיבה', targetDate: '2027-06-01' }).expect(201)).body;
+    expect(p).toMatchObject({ bufferPct: 15, targetDate: '2027-06-01' });
+    await m.put(`/api/projects/${p.id}`).send({ bufferPct: -5 }).expect(400);
+    expect((await m.put(`/api/projects/${p.id}`).send({ bufferPct: 20 }).expect(200)).body).toMatchObject({ bufferPct: 20, targetDate: '2027-06-01' });
+    await e.put(`/api/projects/${p.id}`).send({ bufferPct: 0 }).expect(403);
+
+    const parent = (await m.post('/api/tasks').send({ title: 'מסך הרשמה', projectId: p.id, assigneeId: s.empId, estimateMin: 600 }).expect(201)).body;
+    await m.post('/api/tasks').send({ title: 'טופס', projectId: p.id, assigneeId: s.empId, estimateMin: 120 }).expect(201)
+      .then(r => s.db.run('UPDATE tasks SET parent_id=? WHERE id=?', [parent.id, r.body.id]));
+    await m.post('/api/tasks').send({ title: 'בדיקות', projectId: p.id, open: true, estimateMin: 60 }).expect(201);
+
+    const f = (await e.get(`/api/projects/${p.id}/forecast`).expect(200)).body;
+    expect(f).toMatchObject({ openTasks: 2, remainingMin: 180, bufferPct: 20, remainingWithBufferMin: 216, ratio: 1, targetDate: '2027-06-01' });
+    expect(f.people).toEqual([expect.objectContaining({ name: 'דוד בדיקה', projectMin: 180 })]);
+    expect(['on_track', 'tight', 'late']).toContain(f.status);
+
+    await m.put(`/api/projects/${p.id}`).send({ active: false }).expect(200);
+    await e.get(`/api/projects/${p.id}/forecast`).expect(404);
   });
 });

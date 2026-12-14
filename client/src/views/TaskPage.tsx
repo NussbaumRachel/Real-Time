@@ -1,8 +1,9 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { fmtHMS, useLoad, useSocketEvent } from '../util';
+import { fmtHMS, fmtMin, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
+import SubtaskProgress from './Progress';
 
 const COLS = [['TODO', 'לביצוע'], ['DOING', 'בתהליך'], ['DONE', 'הושלם']] as const;
 const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
@@ -12,6 +13,9 @@ export interface TaskComment {
   id: string; taskId: string; authorId: string; authorName: string; toId: string | null; toName: string | null; body: string; createdAt: string;
 }
 
+/** שדה ההערכה הוא בשעות (למשל 1.5); בשרת נשמר בדקות */
+const estimateOf = (h: string) => (h.trim() && +h > 0 ? Math.min(6000, Math.max(1, Math.round(+h * 60))) : null);
+
 const stamp = (iso: string) =>
   new Date(iso).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' });
 
@@ -19,18 +23,31 @@ const stamp = (iso: string) =>
  * דף עריכת משימה: פרטי המשימה (למי שמותר לערוך), וצ'אט פנימי של העובדים על המשימה.
  * בצ'אט אפשר לכתוב הערה לכולם, או לכוון שאלה לעובד מסוים: הוא יקבל חלונית קופצת עם שם המשימה והשאלה.
  */
-export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; taskId: string; onBack: () => void; onChanged: () => void }) {
+export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: {
+  me: Me; taskId: string; onBack: () => void; onChanged: () => void; onOpenTask?: (id: string) => void;
+}) {
   const notify = useToast();
   const isM = me.role === 'MANAGER';
   const { data: task, error, reload, setData: setTask } = useLoad<any>(() => api(`/tasks/${taskId}`), [taskId]);
   const { data: comments, setData: setComments, reload: reloadComments } = useLoad<TaskComment[]>(() => api(`/tasks/${taskId}/comments`), [taskId]);
+  const { data: subtasks } = useLoad<any[]>(() => api(`/tasks/${taskId}/subtasks`), [taskId]);
   const { data: colleagues } = useLoad<{ id: string; name: string }[]>(() => api('/colleagues'), []);
   const { data: projects } = useLoad<any[]>(() => api('/projects'), []);
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
 
   const canEdit = !!task && (isM || task.assigneeId === me.id);
-  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; doneNote: string } | null>(null);
+  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; doneNote: string; estimateH: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // הצעת עובד מה-AI (מנהל): מציגים הצעה ונימוק, והמנהל מחליט אם לבחור בה
+  type Pick = { employeeId: string; name: string; reason: string };
+  const [advice, setAdvice] = useState<{ best: Pick; alternatives: Pick[] } | null>(null);
+  const [advising, setAdvising] = useState(false);
+  const askAdvice = async () => {
+    setAdvising(true);
+    try { setAdvice(await api(`/tasks/${taskId}/suggest-assignee`, { body: {} })); }
+    catch (err: any) { notify(err.message, true); }
+    finally { setAdvising(false); }
+  };
 
   // ממלאים את הטופס פעם אחת כשהמשימה נטענת
   useEffect(() => {
@@ -38,13 +55,15 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
       setForm({
         title: task.title, description: task.description ?? '', status: task.status, priority: task.priority,
         dueDate: task.dueDate ?? '', projectId: task.projectId ?? '', assigneeId: task.assigneeId ?? OPEN, doneNote: task.doneNote ?? '',
+        estimateH: task.estimateMin ? String(Math.round((task.estimateMin / 60) * 100) / 100) : '',
       });
     }
   }, [task, form]);
   const dirty = !!task && !!form && (
     form.title !== task.title || form.description !== (task.description ?? '') || form.status !== task.status || form.priority !== task.priority ||
     form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN) ||
-    form.doneNote !== (task.doneNote ?? '')
+    form.doneNote !== (task.doneNote ?? '') ||
+    estimateOf(form.estimateH) !== (task.estimateMin ?? null)
   );
 
   const save = async (e: FormEvent) => {
@@ -54,7 +73,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
     try {
       const body: Record<string, unknown> = {
         title: form.title, description: form.description.trim() || null, status: form.status, priority: form.priority,
-        dueDate: form.dueDate || null, projectId: form.projectId || null,
+        dueDate: form.dueDate || null, projectId: form.projectId || null, estimateMin: estimateOf(form.estimateH),
         doneNote: form.doneNote.trim() || null,
       };
       if (isM) body.assigneeId = form.assigneeId === OPEN ? null : form.assigneeId;
@@ -133,6 +152,9 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
                 </select>
               </label>
               <label>תאריך יעד<input type="date" value={form.dueDate} onChange={e => set({ dueDate: e.target.value })} /></label>
+              <label>הערכת זמן (שעות)
+                <input type="number" min={0} max={100} step="any" value={form.estimateH} onChange={e => set({ estimateH: e.target.value })} className="num" />
+              </label>
             </div>
             {form.status === 'DONE' && (
               <label>מה בוצע (אופציונלי)
@@ -140,6 +162,12 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
                   placeholder="כמה מילים על מה שנעשה בפועל ומה אולי נשאר. זה עוזר לעדכן אוטומטית את מצב הפרויקט." />
                 <small className="muted">אם לא תכתבו, ה-AI יסתמך על הכותרת, התיאור והשיחה על המשימה.</small>
               </label>
+            )}
+            {task.estimateMin && (
+              <p className={'muted' + (task.trackedSec > task.estimateMin * 60 ? ' dn' : '')}>
+                הושקעו {fmtMin(task.trackedSec / 60)} מתוך הערכה של {fmtMin(task.estimateMin)}
+                {task.trackedSec > task.estimateMin * 60 && ` · חריגה של ${fmtMin(task.trackedSec / 60 - task.estimateMin)}`}
+              </p>
             )}
             <div className="row2">
               <label>פרויקט
@@ -156,12 +184,58 @@ export default function TaskPage({ me, taskId, onBack, onChanged }: { me: Me; ta
                   </select>
                 </label>
               )}
+              {isM && task.status !== 'DONE' && (
+                <button type="button" className="btn sm gh" onClick={askAdvice} disabled={advising} title="ה-AI מציע עובד לפי ניסיון במשימות דומות, תפקיד ועומס">
+                  {advising ? 'ה-AI בודק…' : '✨ הצע עובד'}
+                </button>
+              )}
             </div>
+            {advice && (
+              <div className="advice" role="status">
+                <div className="advice-head">
+                  <b>✨ הצעת ה-AI</b>
+                  <button type="button" className="link close" onClick={() => setAdvice(null)} aria-label="סגירת ההצעה">✕</button>
+                </div>
+                {[advice.best, ...advice.alternatives].map((p, i) => (
+                  <div key={p.employeeId} className="advice-row">
+                    <div>
+                      <b>{i === 0 ? '⭐ ' : ''}{p.name}</b>
+                      <p className="muted">{p.reason}</p>
+                    </div>
+                    <button type="button" className={'btn sm ' + (i === 0 ? 'go' : 'gh')} disabled={form.assigneeId === p.employeeId}
+                      onClick={() => set({ assigneeId: p.employeeId })}>
+                      {form.assigneeId === p.employeeId ? 'נבחר ✔' : 'לבחור'}
+                    </button>
+                  </div>
+                ))}
+                <small className="muted">הבחירה נכנסת לשדה "אחראי". כדי לשמור לוחצים "שמירה".</small>
+              </div>
+            )}
           </fieldset>
           {canEdit && (
             <div className="btns">
               <button className="btn sm go" disabled={!dirty || busy}>{busy ? 'שומר…' : 'שמירה'}</button>
               {dirty && <button type="button" className="btn sm gh" onClick={() => setForm(null)}>ביטול שינויים</button>}
+            </div>
+          )}
+          {task.parentId && (
+            <p className="muted sub-of">↳ תת־משימה של{' '}
+              {onOpenTask ? <button type="button" className="link" onClick={() => onOpenTask(task.parentId)}>{task.parentTitle}</button> : task.parentTitle}
+            </p>
+          )}
+          {subtasks && subtasks.length > 0 && (
+            <div className="subtasks">
+              <h4>תתי־משימות</h4>
+              {task.subtasks && <SubtaskProgress {...task.subtasks} />}
+              <ul>
+                {subtasks.map(s => (
+                  <li key={s.id} className={s.status === 'DONE' ? 'done' : ''}>
+                    <span aria-hidden>{s.status === 'DONE' ? '✔' : s.status === 'DOING' ? '◐' : '○'}</span>
+                    {onOpenTask ? <button type="button" className="link" onClick={() => onOpenTask(s.id)}>{s.title}</button> : s.title}
+                    <span className="muted">{s.open ? '🙋 פתוחה' : s.assigneeName}{s.trackedSec > 0 && ` · ⏱ ${fmtHMS(s.trackedSec)}`}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </form>

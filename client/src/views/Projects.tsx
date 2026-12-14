@@ -1,7 +1,7 @@
 import { ChangeEvent, FormEvent, useCallback, useRef, useState } from 'react';
 import { readFileText, SPEC_FILE_ACCEPT } from '../fileText';
 import { api } from '../api';
-import { useLoad, useSocketEvent } from '../util';
+import { fmtMin, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
@@ -10,7 +10,77 @@ const SPEC_MAX = 100_000;
 
 const HEALTH: Record<string, string> = { EMPTY: 'אין משימות', NOT_STARTED: 'טרם התחיל', IN_PROGRESS: 'בתהליך', OVERDUE: 'יש איחורים', DONE: 'הושלם' };
 
-export default function Projects({ me }: { me: Me; stamp: number }) {
+type Editing = { id: string | null; name: string; spec: string; active: boolean; bufferPct: number; targetDate: string };
+
+interface Forecast {
+  openTasks: number; unestimated: number; fallbackEstimateMin: number; ratio: number; samples: number; bufferPct: number;
+  remainingMin: number; remainingWithBufferMin: number; endDateNoBuffer: string | null; endDate: string | null;
+  targetDate: string | null; status: 'done' | 'on_track' | 'tight' | 'late' | 'no_target';
+  people: { id: string | null; name: string; projectMin: number; otherMin: number; endDate: string }[];
+}
+
+const fmtDay = (day: string) =>
+  new Date(day + 'T12:00:00').toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+const STATUS: Record<Forecast['status'], { text: string; cls: string } | null> = {
+  done: null,
+  no_target: null,
+  on_track: { text: '✅ בזמן, כולל מרווח הביטחון', cls: 'up' },
+  tight: { text: '⚠️ צמוד: עומד ביעד רק בלי מרווח הביטחון', cls: 'warn' },
+  late: { text: '🔴 בסיכון: צפוי לחרוג מתאריך היעד', cls: 'dn' },
+};
+
+/** תחזית סיום לפרויקט: הזמן שנשאר מכויל לקצב האמיתי של הצוות, ועוד מרווח ביטחון */
+function ForecastPanel({ projectId, version }: { projectId: string; version: string }) {
+  // version משתנה בכל שמירה של הפרויקט (מרווח, יעד) ובכל עדכון מהשרת, ואז התחזית נטענת מחדש
+  const { data: f, error, loading } = useLoad<Forecast>(() => api(`/projects/${projectId}/forecast`), [projectId, version]);
+  if (error) return <p className="err-msg mt-s" role="alert">{error}</p>;
+  if (!f) return loading ? <p className="muted mt-s">מחשב תחזית…</p> : null;
+  if (f.status === 'done') return <div className="forecast mt-s"><b>🎉 אין משימות פתוחות בפרויקט.</b></div>;
+  const st = STATUS[f.status];
+  const showPeople = f.people.length > 1 || f.people.some(x => x.otherMin > 0);
+  return (
+    <div className="forecast mt-s">
+      <h4>📅 תחזית סיום</h4>
+      <p className="big">{fmtDay(f.endDate!)}</p>
+      {f.endDateNoBuffer !== f.endDate && (
+        <small className="muted">בלי מרווח הביטחון: {fmtDay(f.endDateNoBuffer!)}</small>
+      )}
+      {st && <p className={st.cls + ' mt-xs'}><b>{st.text}</b> (יעד: {fmtDay(f.targetDate!)})</p>}
+      <ul className="facts mt-s">
+        <li>{f.openTasks} משימות פתוחות · נשארו כ-{fmtMin(f.remainingMin)} עבודה</li>
+        <li>מרווח ביטחון {f.bufferPct}% · סה״כ {fmtMin(f.remainingWithBufferMin)}</li>
+        <li>
+          {f.samples
+            ? `קצב הצוות: משימות לוקחות בפועל פי ${f.ratio.toLocaleString('he-IL')} מההערכה (לפי ${f.samples} משימות שהושלמו)`
+            : 'עדיין אין משימות שהושלמו עם הערכה ומדידה, לכן ההערכות נלקחות כמו שהן'}
+        </li>
+        {f.unestimated > 0 && (
+          <li className="warn">ל-{f.unestimated} משימות אין הערכת זמן. חושב להן {fmtMin(f.fallbackEstimateMin)} לכל אחת. כדאי להוסיף הערכה.</li>
+        )}
+      </ul>
+      {showPeople && (
+        <div className="tablewrap mt-s">
+          <table>
+            <thead><tr><th>עובד</th><th>בפרויקט</th><th>בפרויקטים אחרים</th><th>מסיים</th></tr></thead>
+            <tbody>
+              {f.people.map(x => (
+                <tr key={x.id ?? 'team'}>
+                  <td>{x.name}</td><td>{fmtMin(x.projectMin)}</td><td>{x.otherMin ? fmtMin(x.otherMin) : '—'}</td><td>{fmtDay(x.endDate)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <small className="muted d-block mt-xs">
+        מבוסס על הערכות הזמן, על הזמן שכבר נמדד ועל ימי העבודה (בלי שבתות, חגים וחופשות מאושרות; שישי וערב חג כחצי יום).
+      </small>
+    </div>
+  );
+}
+
+export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
   const notify = useToast();
   const isM = me.role === 'MANAGER';
   const { data: projects, error, reload, setData: setProjects } = useLoad<any[]>(() => api('/projects'), []);
@@ -21,8 +91,10 @@ export default function Projects({ me }: { me: Me; stamp: number }) {
     try { onStatus(await api(`/projects/${id}/status/refresh`, { method: 'POST', body: {} })); }
     catch (err: any) { notify(err.message, true); }
   };
-  const [editing, setEditing] = useState<{ id: string | null; name: string; spec: string; active: boolean } | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
   const [busy, setBusy] = useState(false);
+  // תחזית נטענת רק לפרויקט שנפתח
+  const [openIds, setOpenIds] = useState<Set<string>>(new Set());
   // טקסט שנקרא מקובץ, כשכבר יש אפיון: מחכה להחלטה אם להחליף או להוסיף בסוף
   const [imported, setImported] = useState<{ name: string; text: string } | null>(null);
   const [reading, setReading] = useState(false);
@@ -56,7 +128,7 @@ export default function Projects({ me }: { me: Me; stamp: number }) {
     if (!editing) return;
     setBusy(true);
     try {
-      const body = { name: editing.name, spec: editing.spec, active: editing.active };
+      const body = { name: editing.name, spec: editing.spec, active: editing.active, bufferPct: editing.bufferPct, targetDate: editing.targetDate || null };
       if (editing.id) await api(`/projects/${editing.id}`, { method: 'PUT', body });
       else await api('/projects', { body });
       notify('הפרויקט נשמר');
@@ -74,7 +146,7 @@ export default function Projects({ me }: { me: Me; stamp: number }) {
         האפיון של כל פרויקט משמש את ה-AI כשמפרקים משימה לתתי־משימות. ככל שהאפיון מפורט יותר, הפירוק מדויק יותר.
       </p>
       {isM && !editing && (
-        <button className="btn sm" onClick={() => setEditing({ id: null, name: '', spec: '', active: true })}>➕ פרויקט חדש</button>
+        <button className="btn sm" onClick={() => setEditing({ id: null, name: '', spec: '', active: true, bufferPct: 15, targetDate: '' })}>➕ פרויקט חדש</button>
       )}
 
       {editing && (
@@ -105,6 +177,16 @@ export default function Projects({ me }: { me: Me; stamp: number }) {
               </div>
             </div>
           )}
+          <div className="row2 mt-s">
+            <label>מרווח ביטחון (ספייר) %
+              <input type="number" min={0} max={200} step={5} value={editing.bufferPct}
+                onChange={e => setEditing({ ...editing, bufferPct: Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0))) })} />
+            </label>
+            <label>תאריך יעד (לא חובה)
+              <input type="date" value={editing.targetDate} onChange={e => setEditing({ ...editing, targetDate: e.target.value })} />
+            </label>
+          </div>
+          <small className="muted">המרווח מתווסף לזמן שנשאר בתחזית הסיום, למקרה שמשהו יתעכב.</small>
           <label className="check mt-s">
             <input type="checkbox" checked={editing.active} onChange={e => setEditing({ ...editing, active: e.target.checked })} />
             פרויקט פעיל (מופיע לעובדים)
@@ -118,13 +200,18 @@ export default function Projects({ me }: { me: Me; stamp: number }) {
 
       {projects?.length === 0 && !editing && <p className="muted mt">עדיין אין פרויקטים.{isM ? '' : ' מנהל יכול להוסיף.'}</p>}
       {projects?.map(p => (
-        <details key={p.id} className="card">
+        <details key={p.id} className="card" onToggle={e => {
+          const open = (e.currentTarget as HTMLDetailsElement).open;
+          setOpenIds(s => { const n = new Set(s); if (open) n.add(p.id); else n.delete(p.id); return n; });
+        }}>
           <summary>
             <b>{p.name}</b> {!p.active && <span className="tag">לא פעיל</span>}{' '}
             <span className={'tag'}>{HEALTH[p.progress.health]}</span>{' '}
             <span className="muted">· {p.progress.total ? `${p.progress.done} מתוך ${p.progress.total} משימות (${p.progress.percent}%)` : 'אין משימות'}</span>
             {p.progress.total > 0 && <div className="bar mt-xs" role="progressbar" aria-valuenow={p.progress.percent} aria-valuemin={0} aria-valuemax={100} aria-label={`התקדמות ${p.name}`}><i style={{ width: `${p.progress.percent}%` }} /></div>}
+            {p.targetDate && <span className="muted"> · יעד {fmtDay(p.targetDate)}</span>}
           </summary>
+          {openIds.has(p.id) && <ForecastPanel projectId={p.id} version={`${p.updatedAt}|${stamp}`} />}
           <h4 className="mt-s">מצב הפרויקט</h4>
           <p className="muted">
             {p.progress.total > 0 && `${p.progress.todo} לביצוע · ${p.progress.doing} בתהליך · ${p.progress.done} הושלמו${p.progress.overdue ? ` · ${p.progress.overdue} באיחור` : ''}`}
@@ -145,7 +232,11 @@ export default function Projects({ me }: { me: Me; stamp: number }) {
           </p>
           <h4>אפיון <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווים` : 'אין אפיון'}</span></h4>
           <p className="pre mt-s mb-s">{p.spec || <span className="muted">לא נכתב אפיון.</span>}</p>
-          {isM && <button className="btn sm gh" onClick={() => setEditing({ id: p.id, name: p.name, spec: p.spec, active: p.active })}>✏️ עריכה</button>}
+          {isM && (
+            <button className="btn sm gh" onClick={() => setEditing({ id: p.id, name: p.name, spec: p.spec, active: p.active, bufferPct: p.bufferPct ?? 15, targetDate: p.targetDate ?? '' })}>
+              ✏️ עריכה
+            </button>
+          )}
         </details>
       ))}
     </>

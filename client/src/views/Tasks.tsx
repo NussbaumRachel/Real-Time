@@ -1,9 +1,10 @@
 import { FormEvent, MouseEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { fmtHMS, useLoad, useSocketEvent } from '../util';
+import { fmtHMS, fmtMin, today, useLoad, useSocketEvent } from '../util';
 import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
 import SplitDialog from './SplitDialog';
 import TaskPage from './TaskPage';
+import SubtaskProgress from './Progress';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 
@@ -11,6 +12,26 @@ const COLS = [['TODO', 'לביצוע'], ['DOING', 'בתהליך'], ['DONE', 'ה�
 const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
 const OPEN = '__open'; // ערך בבוררים: "פתוחה לכולם"
 const ALL = '__all';
+const NONE = '__none'; // סינון: "ללא פרויקט"
+
+type Filters = { q: string; project: string; prio: number; due: '' | 'overdue' | 'week' | 'none' };
+const NO_FILTERS: Filters = { q: '', project: '', prio: 0, due: '' };
+const addDays = (day: string, n: number) => new Date(Date.parse(day + 'T12:00:00Z') + n * 86400_000).toISOString().slice(0, 10);
+
+/** האם משימה עוברת את הסינון. החיפוש בודק כותרת, תיאור, פרויקט, משימת־אב ושמות. */
+function matches(t: any, f: Filters, day: string) {
+  if (f.project === NONE ? t.projectId : f.project && t.projectId !== f.project) return false;
+  if (f.prio && t.priority !== f.prio) return false;
+  if (f.due === 'overdue' && !t.overdue) return false;
+  if (f.due === 'week' && (!t.dueDate || t.dueDate < day || t.dueDate > addDays(day, 7))) return false;
+  if (f.due === 'none' && t.dueDate) return false;
+  const words = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length) {
+    const hay = [t.title, t.description, t.projectName, t.parentTitle, t.assigneeName, t.createdByName].filter(Boolean).join(' ').toLowerCase();
+    if (!words.every(w => hay.includes(w))) return false;
+  }
+  return true;
+}
 
 export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }) {
   const notify = useToast();
@@ -30,6 +51,9 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   const [prio, setPrio] = useState(2);
   const [target, setTarget] = useState<string>(me.id); // למי המשימה: אני, עובד אחר (מנהל) או פתוחה לכולם
   const [who, setWho] = useState<string>(ALL); // סינון הקנבן לפי עובד (מנהל)
+  const [f, setF] = useState<Filters>(NO_FILTERS);
+  const setFilter = (patch: Partial<Filters>) => setF(x => ({ ...x, ...patch }));
+  const filtering = f.q.trim() !== '' || f.project !== '' || f.prio !== 0 || f.due !== '' || who !== ALL;
 
   // משימה פתוחה נוספה, נלקחה או הוחזרה ללוח, אצל מישהו אחר בצוות
   useSocketEvent('task:open', reload);
@@ -95,6 +119,45 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
       {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
     </select>
   );
+  // הצעת עובד מה-AI ישירות מהכרטיס (מנהל). בחירה בהצעה משייכת את המשימה מיד.
+  type AdvicePick = { employeeId: string; name: string; reason: string };
+  const [advice, setAdvice] = useState<{ taskId: string; picks?: AdvicePick[] } | null>(null);
+  const askAdvice = async (t: any) => {
+    setAdvice({ taskId: t.id });
+    try {
+      const r = await api<{ best: AdvicePick; alternatives: AdvicePick[] }>(`/tasks/${t.id}/suggest-assignee`, { body: {} });
+      setAdvice(a => (a?.taskId === t.id ? { taskId: t.id, picks: [r.best, ...r.alternatives] } : a));
+    } catch (e: any) {
+      setAdvice(a => (a?.taskId === t.id ? null : a));
+      notify(e.message, true);
+    }
+  };
+  const suggestBtn = (t: any) => isM && t.status !== 'DONE' && (
+    <button className="btn sm gh" onClick={() => askAdvice(t)} disabled={advice?.taskId === t.id && !advice?.picks}
+      title="ה-AI מציע עובד לפי ניסיון במשימות דומות, תפקיד ועומס">
+      {advice?.taskId === t.id && !advice?.picks ? 'ה-AI בודק…' : '✨ הצע עובד'}
+    </button>
+  );
+  const advicePanel = (t: any) => advice?.taskId === t.id && advice?.picks && (
+    <div className="advice" role="status">
+      <div className="advice-head">
+        <b>✨ הצעת ה-AI</b>
+        <button type="button" className="link close" onClick={() => setAdvice(null)} aria-label="סגירת ההצעה">✕</button>
+      </div>
+      {advice.picks!.map((p, i) => (
+        <div key={p.employeeId} className="advice-row">
+          <div>
+            <b>{i === 0 ? '⭐ ' : ''}{p.name}</b>
+            <p className="muted">{p.reason}</p>
+          </div>
+          <button type="button" className={'btn sm ' + (i === 0 ? 'go' : 'gh')} disabled={t.assigneeId === p.employeeId}
+            onClick={() => { setAdvice(null); run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { assigneeId: p.employeeId } }), `המשימה שויכה ל${p.name}`); }}>
+            {t.assigneeId === p.employeeId ? 'כבר אצלו/ה ✔' : 'לשייך'}
+          </button>
+        </div>
+      ))}
+    </div>
+  );
   const pinBtn = (t: any) => (
     <button className="btn sm gh" onClick={() => run(() => api(`/tasks/${t.id}/pin`, { body: { pinned: !t.pinned } }))}>{t.pinned ? 'בטל הקפצה' : '🔥 הקפץ'}</button>
   );
@@ -103,22 +166,36 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   const splitBtn = (t: any) => canSplit(t) && (
     <button className="btn sm gh" onClick={() => setSplitting(t)} title="פירוק לתתי־משימות בעזרת AI לפי אפיון הפרויקט">✨ פרק</button>
   );
-  const meta = (t: any) => (t.projectName || t.parentTitle) && (
-    <div className="row start">
-      {t.projectName && <span className="tag">📁 {t.projectName}</span>}
-      {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
-    </div>
+  const meta = (t: any) => (t.projectName || t.parentTitle || t.subtasks) && (
+    <>
+      {(t.projectName || t.parentTitle) && (
+        <div className="row start">
+          {t.projectName && <span className="tag">📁 {t.projectName}</span>}
+          {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
+        </div>
+      )}
+      {t.subtasks && <SubtaskProgress {...t.subtasks} />}
+    </>
   );
   // לחיצה על המשימה (לא על כפתור או בורר שבתוכה) פותחת את דף המשימה
   const openCard = (e: MouseEvent, t: any) => {
     if (!(e.target as HTMLElement).closest('button,select,input,a')) setEditingId(t.id);
   };
+  // הערכת זמן מול מה שנמדד: אדום כשחורגים מההערכה
+  const estTag = (t: any) => {
+    if (!t.estimateMin) return null;
+    const over = liveSec(t) > t.estimateMin * 60;
+    return <span className={'est' + (over ? ' over' : '')} title={over ? 'הזמן שנמדד עבר את ההערכה' : 'הערכת זמן'}>/ הערכה {fmtMin(t.estimateMin)}{over && ' ⚠'}</span>;
+  };
   const dueTag = (t: any) => t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>;
 
-  if (editingId) return <TaskPage me={me} taskId={editingId} onBack={() => { setEditingId(null); reload(); }} onChanged={reload} />;
+  if (editingId) return <TaskPage key={editingId} me={me} taskId={editingId} onBack={() => { setEditingId(null); reload(); }} onChanged={reload} onOpenTask={setEditingId} />;
   if (error) return <p className="err-msg" role="alert">{error}</p>;
-  const open = tasks?.filter(t => t.open && t.status !== 'DONE') ?? [];
-  const mine = tasks?.filter(t => !t.open && (who === ALL || t.assigneeId === who)) ?? [];
+  const day = today();
+  const shown = tasks?.filter(t => matches(t, f, day)) ?? [];
+  const open = shown.filter(t => t.open && t.status !== 'DONE');
+  const mine = shown.filter(t => !t.open && (who === ALL || t.assigneeId === who));
+  const total = tasks?.filter(t => !(t.open && t.status === 'DONE')).length ?? 0;
 
   // בעברית (RTL) "ימינה" הוא קדימה בתהליך
   return (
@@ -147,38 +224,74 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
         <button className="btn sm">הוספה</button>
       </form>
 
+      <div className="card filters" role="search" aria-label="סינון משימות">
+        <div className="row2">
+          <label className="grow">חיפוש
+            <input type="search" value={f.q} onChange={e => setFilter({ q: e.target.value })} placeholder="כותרת, תיאור, פרויקט או שם…" />
+          </label>
+          {(projects?.length ?? 0) > 0 && (
+            <label>פרויקט
+              <select value={f.project} onChange={e => setFilter({ project: e.target.value })}>
+                <option value="">הכול</option>
+                <option value={NONE}>ללא פרויקט</option>
+                {projects!.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+          )}
+          <label>עדיפות
+            <select value={f.prio} onChange={e => setFilter({ prio: +e.target.value })}>
+              <option value={0}>הכול</option>
+              {[3, 2, 1].map(p => <option key={p} value={p}>{PRIO[p]}</option>)}
+            </select>
+          </label>
+          <label>תאריך יעד
+            <select value={f.due} onChange={e => setFilter({ due: e.target.value as Filters['due'] })}>
+              <option value="">הכול</option>
+              <option value="overdue">⚠ באיחור</option>
+              <option value="week">בשבוע הקרוב</option>
+              <option value="none">בלי תאריך</option>
+            </select>
+          </label>
+          {isM && (
+            <label>של מי
+              <select value={who} onChange={e => setWho(e.target.value)}>
+                <option value={ALL}>כל הצוות</option>
+                {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+        {filtering && (
+          <div className="row start" aria-live="polite">
+            <span className="muted">מוצגות {open.length + mine.length} מתוך {total} משימות</span>
+            <button className="btn sm gh" onClick={() => { setF(NO_FILTERS); setWho(ALL); }}>✕ ניקוי סינון</button>
+          </div>
+        )}
+      </div>
+
       <div className="card">
         <h3>🙋 פתוחות לכולם ({open.length})</h3>
-        {open.length === 0 && <p className="muted">אין כרגע משימות פתוחות.</p>}
+        {open.length === 0 && <p className="muted">{filtering ? 'אין משימות פתוחות שמתאימות לסינון.' : 'אין כרגע משימות פתוחות.'}</p>}
         <div className="open-grid">
           {open.map(t => (
             <div key={t.id} className={'task clickable' + (t.pinned ? ' hot' : '')} onClick={e => openCard(e, t)}>
               <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.title}</button>
               {meta(t)}
               <div className="row">
-                <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}</span>
+                <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}{t.estimateMin && ` · הערכה ${fmtMin(t.estimateMin)}`}</span>
                 {dueTag(t)}
               </div>
               <div className="row">
                 <button className="btn sm go" onClick={() => claim(t)}>✋ אני לוקח/ת</button>
                 {splitBtn(t)}
-                {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
+                {isM && <>{pinBtn(t)}{suggestBtn(t)}{assignSelect(t)}</>}
               </div>
+              {advicePanel(t)}
             </div>
           ))}
         </div>
       </div>
 
-      {isM && (
-        <div className="row2">
-          <label>הצג משימות של
-            <select value={who} onChange={e => setWho(e.target.value)}>
-              <option value={ALL}>כל הצוות</option>
-              {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-            </select>
-          </label>
-        </div>
-      )}
       <div className="kan">
         {COLS.map(([st, label]) => (
           <div className="col" key={st}>
@@ -193,6 +306,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
                 </div>
                 <div className="row">
                   {timerCtl(t)}
+                  {estTag(t)}
                   {t.myAutoStopAt && t.myRunningSince && <span className="muted">ייעצר אוטומטית</span>}
                 </div>
                 <div className="row">
@@ -202,8 +316,9 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
                   </span>
                   {splitBtn(t)}
                   {st !== 'DONE' && <button className="btn sm gh" onClick={() => release(t)} title="המשימה תחזור ללוח הפתוח וכל אחד יוכל לקחת אותה">↩ החזר ללוח</button>}
-                  {isM && <>{pinBtn(t)}{assignSelect(t)}</>}
+                  {isM && <>{pinBtn(t)}{suggestBtn(t)}{assignSelect(t)}</>}
                 </div>
+                {advicePanel(t)}
               </div>
             ))}
           </div>

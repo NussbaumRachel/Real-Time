@@ -6,6 +6,12 @@ export const fmtHMS = (sec: number) => {
   return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map(x => String(x).padStart(2, '0')).join(':');
 };
 export const hours = (n: number) => n.toFixed(1);
+/** משך בדקות לתצוגה קצרה: "45 ד׳", "2 ש׳", "1 ש׳ 30 ד׳" */
+export const fmtMin = (min: number) => {
+  const m = Math.max(0, Math.round(min));
+  const h = Math.floor(m / 60), r = m % 60;
+  return h ? `${h} ש׳${r ? ` ${r} ד׳` : ''}` : `${r} ד׳`;
+};
 export const money = (n: number) => n.toLocaleString('he-IL', { style: 'currency', currency: 'ILS' });
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
 export const thisMonth = () => today().slice(0, 7);
