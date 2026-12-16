@@ -48,7 +48,7 @@ button,input,select,textarea{font:inherit}
 /* ===== סרגל צד ===== */
 aside{width:260px;background:var(--p);border-inline-end:1px solid var(--b);padding:20px;display:flex;flex-direction:column;gap:24px;position:sticky;top:0;height:100vh;flex-shrink:0;overflow-y:auto}
 .logo{display:flex;align-items:center;gap:12px;padding:4px 4px 16px;border-bottom:1px solid var(--b)}
-.logo .mark{width:40px;height:40px;border-radius:var(--rad);background:var(--a);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.logo .mark{width:54px;height:40px;flex-shrink:0}
 .logo .brand{display:flex;flex-direction:column;line-height:1.25}
 .logo .brand b{font-size:18px;font-weight:600}
 .logo .brand small{font-size:12px;color:var(--m)}
@@ -72,7 +72,7 @@ main{flex:1;padding:32px;max-width:1250px;min-width:0}
 h1{font-size:28px;line-height:36px;font-weight:700;letter-spacing:-.25px;margin-bottom:4px}
 .sub{color:var(--m);margin-bottom:24px;font-size:14px}
 .grid{display:grid;gap:16px}.g2{grid-template-columns:1.2fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
-@media(max-width:900px){.g2,.g3,.g4{grid-template-columns:1fr 1fr}aside{width:72px;padding:12px}.logo{justify-content:center;padding:4px 0 14px}.logo .brand,.l,.who-info{display:none}nav button{justify-content:center;padding:0}.who{flex-direction:column;padding:8px}main{padding:16px}}
+@media(max-width:900px){.g2,.g3,.g4{grid-template-columns:1fr 1fr}aside{width:72px;padding:12px}.logo{justify-content:center;padding:4px 0 14px}.logo .mark{width:46px;height:34px}.logo .brand,.l,.who-info{display:none}nav button{justify-content:center;padding:0}.who{flex-direction:column;padding:8px}main{padding:16px}}
 @media(max-width:560px){.g2,.g3,.g4{grid-template-columns:1fr}.time{font-size:44px!important}}
 
 /* ===== כרטיסים ===== */
@@ -205,7 +205,7 @@ label.inline:hover{background:var(--p3)}
 .login-form{padding:40px;display:flex;flex-direction:column;justify-content:space-between;gap:32px}
 .login-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;flex-wrap:wrap}
 .login .brandrow,.brandrow{display:flex;align-items:center;gap:12px}
-.brandrow .mark{width:44px;height:44px;border-radius:var(--rad-md);background:var(--a);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.brandrow .mark{width:60px;height:44px;flex-shrink:0}
 .brandrow b{display:block;font-size:16px;font-weight:600;line-height:1.3}
 .brandrow small{font-size:12px;color:var(--m)}
 .date-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:99px;background:var(--a2-c);color:var(--a2-d);font-size:12px;font-weight:500}

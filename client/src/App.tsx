@@ -2,6 +2,7 @@ import { ComponentType, FormEvent, useCallback, useEffect, useState } from 'reac
 import { api } from './api';
 import { closeSocket, useSocketEvent } from './util';
 import { ToastProvider, useToast } from './toast';
+import { Logo } from './Logo';
 import Clock from './views/Clock';
 import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
@@ -55,8 +56,8 @@ function Login({ onLogin }: { onLogin: (m: Me) => void }) {
           <header>
             <div className="login-top">
               <div className="brandrow">
-                <div className="mark"><span className="material-symbols-outlined" aria-hidden>schedule</span></div>
-                <div><b>שעון נוכחות</b><small>מרכז קהילתי תורני</small></div>
+                <Logo className="mark" />
+                <div><b>שעון נוכחות</b><small>Real-time developments</small></div>
               </div>
               <span className="date-pill"><i aria-hidden />{hebrewDate}</span>
             </div>
@@ -161,8 +162,8 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
     <>
       <aside>
         <div className="logo">
-          <div className="mark"><span className="material-symbols-outlined" aria-hidden>schedule</span></div>
-          <div className="brand"><b>שעון נוכחות</b><small>מרכז קהילתי תורני</small></div>
+          <Logo className="mark" />
+          <div className="brand"><b>שעון נוכחות</b><small>Real-time developments</small></div>
         </div>
         <nav aria-label="ניווט ראשי">
           {tabs.map(t => (
