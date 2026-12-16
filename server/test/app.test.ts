@@ -190,6 +190,15 @@ describe('הרשאות', () => {
     await m.patch(`/api/employees/${empId}`).send({ active: false }).expect(200);
     await request(app).post('/api/auth/login').send({ email: 'e@test.com', password: 'password123' }).expect(401);
   });
+  it('מנהל עורך פרטי עובד, ואימייל תפוס נדחה', async () => {
+    const { login, empId } = await setup();
+    const m = await login('m@test.com');
+    const body = { name: 'יוסף לוי', email: 'Yosef@Test.com', jobTitle: 'מפתח', payType: 'MONTHLY', rate: 12000, vacationDays: 12, sickDays: 18 };
+    const r = (await m.patch(`/api/employees/${empId}`).send(body).expect(200)).body;
+    expect(r).toMatchObject({ ...body, email: 'yosef@test.com' });
+    await m.patch(`/api/employees/${empId}`).send({ email: 'yosef@test.com' }).expect(200);
+    await m.patch(`/api/employees/${empId}`).send({ email: 'm@test.com' }).expect(409);
+  });
 });
 
 describe('בקשות, תיקון דיווח ונעילה', () => {

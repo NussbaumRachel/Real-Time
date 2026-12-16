@@ -1028,6 +1028,8 @@ export function createApp(cfg: AppConfig) {
     const b = empBody.partial().parse(req.body);
     if (b.active === false && e.id === me(res).id) throw new HttpError(400, 'אי אפשר להשבית את עצמך.');
     if (b.role === 'EMPLOYEE' && e.id === me(res).id) throw new HttpError(400, 'אי אפשר להוריד את ההרשאה של עצמך.');
+    if (b.email && db.get('SELECT 1 x FROM employees WHERE email=? AND id<>?', [b.email.toLowerCase(), e.id]))
+      throw new HttpError(409, 'כתובת האימייל כבר קיימת במערכת.');
     db.run(
       'UPDATE employees SET name=?,email=?,password_hash=?,role=?,job_title=?,pay_type=?,rate_agorot=?,vacation_days=?,sick_days=?,active=? WHERE id=?',
       [

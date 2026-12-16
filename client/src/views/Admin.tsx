@@ -3,6 +3,7 @@ import { api } from '../api';
 import { useLoad } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
+import { Modal } from './TaskTimers';
 
 type Field = [string, string, 'text' | 'number' | 'bool'];
 const SET_GROUPS: { title: string; icon: string; fields: Field[] }[] = [
@@ -17,11 +18,54 @@ const SET_GROUPS: { title: string; icon: string; fields: Field[] }[] = [
 const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('');
 const Icon = ({ n }: { n: string }) => <span className="material-symbols-outlined" aria-hidden>{n}</span>;
 
+/** עריכת פרטי עובד. הרשאה, סטטוס וסיסמה נשארים בכפתורים הנפרדים בטבלה. */
+function EditEmployee({ emp, onClose, onSaved }: { emp: any; onClose: () => void; onSaved: () => void }) {
+  const notify = useToast();
+  const [f, setF] = useState({
+    name: emp.name, email: emp.email, jobTitle: emp.jobTitle ?? '', payType: emp.payType,
+    rate: String(emp.rate), vacationDays: String(emp.vacationDays ?? 0), sickDays: String(emp.sickDays ?? 0),
+  });
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api(`/employees/${emp.id}`, { method: 'PATCH', body: {
+        name: f.name.trim(), email: f.email.trim(), jobTitle: f.jobTitle.trim() || null, payType: f.payType,
+        rate: +f.rate, vacationDays: +f.vacationDays, sickDays: +f.sickDays,
+      } });
+      notify('פרטי העובד עודכנו');
+      onSaved();
+    } catch (err: any) { notify(err.message, true); setBusy(false); }
+  };
+  return (
+    <Modal title={`עריכת עובד — ${emp.name}`} onClose={onClose}>
+      <form onSubmit={save}>
+        <div className="grid g2">
+          <label>שם<input value={f.name} onChange={set('name')} required autoFocus /></label>
+          <label>אימייל<input type="email" dir="ltr" value={f.email} onChange={set('email')} required /></label>
+          <label>תפקיד<input value={f.jobTitle} onChange={set('jobTitle')} /></label>
+          <label>סוג שכר<select value={f.payType} onChange={set('payType')}><option value="HOURLY">שעתי</option><option value="MONTHLY">חודשי</option></select></label>
+          <label>{f.payType === 'HOURLY' ? 'תעריף לשעה (₪)' : 'שכר חודשי (₪)'}<input type="number" min={0} step="0.01" value={f.rate} onChange={set('rate')} required /></label>
+          <label>ימי חופשה<input type="number" step="0.5" value={f.vacationDays} onChange={set('vacationDays')} required /></label>
+          <label>ימי מחלה<input type="number" step="0.5" value={f.sickDays} onChange={set('sickDays')} required /></label>
+        </div>
+        <div className="btns start">
+          <button className="btn sm" disabled={busy}>{busy ? 'שומר…' : 'שמירה'}</button>
+          <button type="button" className="btn sm gh" onClick={onClose}>ביטול</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 export default function Admin({ me }: { me: Me }) {
   const notify = useToast();
   const { data: emps, error, reload } = useLoad<any[]>(() => api('/employees'), []);
   const { data: settings, setData: setSettings } = useLoad<any>(() => api('/settings'), []);
   const { data: log } = useLoad<any[]>(() => api('/audit?limit=30'), []);
+  const [editing, setEditing] = useState<any>(null);
   const [form, setForm] = useState<any>({ name: '', email: '', password: '', role: 'EMPLOYEE', jobTitle: '', payType: 'HOURLY', rate: 0 });
 
   const run = async (fn: () => Promise<unknown>, ok: string) => { try { await fn(); notify(ok); reload(); } catch (e: any) { notify(e.message, true); } };
@@ -59,8 +103,7 @@ export default function Admin({ me }: { me: Me }) {
                 <div className="acts">
                   <button className="icon-btn" disabled={e.id === me.id} title={e.active ? 'השבתה' : 'הפעלה'} aria-label={e.active ? 'השבתה' : 'הפעלה'}
                     onClick={() => patch(e.id, { active: !e.active }, e.active ? 'העובד הושבת' : 'העובד הופעל')}><Icon n={e.active ? 'block' : 'check_circle'} /></button>
-                  <button className="icon-btn" title="עדכון תעריף" aria-label="עדכון תעריף"
-                    onClick={() => { const rate = prompt('תעריף חדש (₪)', String(e.rate)); if (rate !== null && !isNaN(+rate)) patch(e.id, { rate: +rate }, 'התעריף עודכן'); }}><Icon n="payments" /></button>
+                  <button className="icon-btn" title="עריכת פרטים" aria-label="עריכת פרטים" onClick={() => setEditing(e)}><Icon n="edit" /></button>
                   <button className="icon-btn" title="איפוס סיסמה" aria-label="איפוס סיסמה"
                     onClick={() => { const pw = prompt('סיסמה חדשה (לפחות 8 תווים)'); if (pw) patch(e.id, { password: pw }, 'הסיסמה אופסה'); }}><Icon n="lock_reset" /></button>
                   <button className="icon-btn" disabled={e.id === me.id} title={e.role === 'MANAGER' ? 'הפוך לעובד' : 'הפוך למנהל'} aria-label={e.role === 'MANAGER' ? 'הפוך לעובד' : 'הפוך למנהל'}
@@ -71,6 +114,8 @@ export default function Admin({ me }: { me: Me }) {
           ))}</tbody>
         </table>
       </div>
+
+      {editing && <EditEmployee emp={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />}
 
       <details className="card fold">
         <summary><Icon n="person_add" />הוספת עובד חדש<Icon n="expand_more" /></summary>
