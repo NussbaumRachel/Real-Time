@@ -108,6 +108,8 @@ export default function Admin({ me }: { me: Me }) {
                     onClick={() => { const pw = prompt('סיסמה חדשה (לפחות 8 תווים)'); if (pw) patch(e.id, { password: pw }, 'הסיסמה אופסה'); }}><Icon n="lock_reset" /></button>
                   <button className="icon-btn" disabled={e.id === me.id} title={e.role === 'MANAGER' ? 'הפוך לעובד' : 'הפוך למנהל'} aria-label={e.role === 'MANAGER' ? 'הפוך לעובד' : 'הפוך למנהל'}
                     onClick={() => patch(e.id, { role: e.role === 'MANAGER' ? 'EMPLOYEE' : 'MANAGER' }, 'ההרשאה עודכנה')}><Icon n={e.role === 'MANAGER' ? 'person' : 'shield_person'} /></button>
+                  <button className="icon-btn" disabled={e.id === me.id} title="מחיקה" aria-label="מחיקה"
+                    onClick={() => { if (confirm(`למחוק את ${e.name}? הפעולה אינה הפיכה.`)) run(() => api(`/employees/${e.id}`, { method: 'DELETE' }), 'העובד נמחק'); }}><Icon n="delete" /></button>
                 </div>
               </td>
             </tr>

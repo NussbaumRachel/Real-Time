@@ -199,6 +199,22 @@ describe('הרשאות', () => {
     await m.patch(`/api/employees/${empId}`).send({ email: 'yosef@test.com' }).expect(200);
     await m.patch(`/api/employees/${empId}`).send({ email: 'm@test.com' }).expect(409);
   });
+  it('מחיקת עובד: רק בלי היסטוריה, לא את עצמך, ומשימות שהוקצו לו חוזרות ללוח', async () => {
+    const { login, empId, managerId, db } = await setup();
+    const m = await login('m@test.com');
+    const a = await login('e@test.com');
+    const id = (await m.post('/api/employees').send({ name: 'שמעון כהן', email: 's@test.com', password: 'password123' }).expect(201)).body.id;
+    const task = (await m.post('/api/tasks').send({ title: 'משימה', assigneeId: id }).expect(201)).body;
+    expect(db.get('SELECT assignee_id FROM tasks WHERE id=?', [task.id])!.assignee_id).toBe(id);
+    await m.delete(`/api/employees/${managerId}`).expect(400);
+    await m.delete(`/api/employees/${id}`).expect(204);
+    expect(db.get('SELECT 1 x FROM employees WHERE id=?', [id])).toBeUndefined();
+    expect(db.get('SELECT assignee_id FROM tasks WHERE id=?', [task.id])!.assignee_id).toBeNull();
+    await m.delete(`/api/employees/${id}`).expect(404);
+    await a.post('/api/clock/in').expect(200);
+    await m.delete(`/api/employees/${empId}`).expect(409);
+    await a.delete(`/api/employees/${empId}`).expect(403);
+  });
 });
 
 describe('בקשות, תיקון דיווח ונעילה', () => {
