@@ -4,6 +4,7 @@ import { api } from '../api';
 import { fmtMin, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
+import ProjectVideos from './media/ProjectVideos';
 
 /** פרויקטים ואפיון: ה-AI מפרק משימות לפי האפיון ששמור כאן. רק מנהל עורך; כל הצוות יכול לקרוא. */
 const SPEC_MAX = 100_000;
@@ -232,6 +233,7 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
           </p>
           <h4>אפיון <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווים` : 'אין אפיון'}</span></h4>
           <p className="pre mt-s mb-s">{p.spec || <span className="muted">לא נכתב אפיון.</span>}</p>
+          {openIds.has(p.id) && <ProjectVideos project={p} />}
           {isM && (
             <button className="btn sm gh" onClick={() => setEditing({ id: p.id, name: p.name, spec: p.spec, active: p.active, bufferPct: p.bufferPct ?? 15, targetDate: p.targetDate ?? '' })}>
               ✏️ עריכה

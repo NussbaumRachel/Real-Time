@@ -13,11 +13,13 @@ import Requests from './views/Requests';
 import Team from './views/Team';
 import Payroll from './views/Payroll';
 import Admin from './views/Admin';
+import Library from './views/media/Library';
+import SharePage from './views/media/SharePage';
 import AnalogClock from './views/AnalogClock';
 import { Modal } from './views/TaskTimers';
 import type { TaskComment } from './views/TaskPage';
 
-export interface Me { id: string; name: string; email: string; role: 'EMPLOYEE' | 'MANAGER' }
+export interface Me { id: string; name: string; email: string; role: 'EMPLOYEE' | 'MANAGER'; videoPerms?: string[] }
 
 const TABS = [
   { id: 'clock', label: 'שעון', icon: 'schedule', all: true },
@@ -27,6 +29,7 @@ const TABS = [
   { id: 'reports', label: 'דוחות', icon: 'bar_chart', all: true },
   { id: 'task-time', label: 'זמן משימות', icon: 'timer', all: true },
   { id: 'requests', label: 'בקשות', icon: 'event_note', all: true },
+  { id: 'videos', label: 'ספריית סרטונים', icon: 'video_library', all: true },
   { id: 'team', label: 'דשבורד צוות', icon: 'groups', all: false },
   { id: 'payroll', label: 'שכר', icon: 'payments', all: false },
   { id: 'admin', label: 'ניהול', icon: 'admin_panel_settings', all: false },
@@ -130,8 +133,15 @@ function LoginPanel({ hebrewDate }: { hebrewDate: string }) {
 function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const notify = useToast();
   const isManager = me.role === 'MANAGER';
-  const tabs = TABS.filter(t => t.all || isManager);
-  const [tab, setTab] = useState<string>('clock');
+  const canVideos = !!me.videoPerms?.includes('videos:view');
+  const tabs = TABS.filter(t => (t.all || isManager) && (t.id !== 'videos' || canVideos));
+  const [tab, setTab] = useState<string>(() => (canVideos && location.hash.startsWith('#/videos') ? 'videos' : 'clock'));
+  // פתיחת סרטון מכל מקום במערכת (למשל מתוך פרויקט) עוברת ללשונית הספרייה
+  useEffect(() => {
+    const go = () => setTab('videos');
+    window.addEventListener('rt:open-video', go);
+    return () => window.removeEventListener('rt:open-video', go);
+  }, []);
   const [stamp, setStamp] = useState(0); // מרענן מסכים כשמגיעה התראה
   const bump = useCallback(() => setStamp(s => s + 1), []);
   // שאלה שנשלחה אליי על משימה: חלונית קופצת עם שם המשימה והשאלה
@@ -155,9 +165,10 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
     catch (e: any) { notify(e.message, true); }
     bump();
   };
+  useSocketEvent('video:mention', useCallback((p: any) => { notify(`🎬 ${p.authorName} הזכיר/ה אותך בסרטון "${p.videoTitle}"`); }, [notify]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, payroll: Payroll, admin: Admin, videos: Library }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
   return (
     <>
       <aside>
@@ -206,6 +217,13 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 }
 
 export default function App() {
+  // דף צפייה ללקוח חיצוני: ללא התחברות וללא שום חלק מהמערכת הפנימית
+  const share = location.pathname.match(/^\/share\/([A-Za-z0-9_-]{20,100})\/?$/);
+  if (share) return <SharePage token={share[1]} />;
+  return <InternalApp />;
+}
+
+function InternalApp() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   useEffect(() => { api('/me').then(setMe).catch(() => setMe(null)); }, []);
   const logout = async () => { await api('/auth/logout', { method: 'POST', body: {} }).catch(() => {}); closeSocket(); setMe(null); };

@@ -1,5 +1,5 @@
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public data?: any) { super(message); }
 }
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -11,7 +11,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new ApiError(res.status, data.error ?? 'אירעה שגיאה. נסה שוב.');
+    throw new ApiError(res.status, data.error ?? 'אירעה שגיאה. נסה שוב.', data);
   }
   return res.json();
 }
