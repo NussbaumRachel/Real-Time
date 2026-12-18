@@ -1,6 +1,7 @@
 import initSqlJs, { Database } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
+import { migrateMedia } from './media/schema';
 
 export type Row = Record<string, any>;
 
@@ -33,6 +34,11 @@ export class DB {
     st.free();
     return out;
   }
+  /** הרצת כמה פקודות בבת אחת (סכמה) */
+  exec(sql: string) {
+    this.raw.exec(sql);
+    this.scheduleSave();
+  }
   get(sql: string, params: any[] = []): Row | undefined {
     return this.all(sql, params)[0];
   }
@@ -45,10 +51,25 @@ export class DB {
     if (!this.file || this.saveTimer) return;
     this.saveTimer = setTimeout(() => { this.saveTimer = null; this.flush(); }, 500);
   }
+  /**
+   * שמירה אטומית: כותבים לקובץ זמני, fsync, ואז rename מעל הקובץ הקיים.
+   * כך קריסה או דיסק מלא באמצע הכתיבה לא משאירים קובץ מסד חתוך — נשאר הקובץ הקודם והתקין.
+   */
   flush() {
     if (!this.file) return;
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, Buffer.from(this.raw.export()));
+    const tmp = `${this.file}.tmp-${process.pid}`;
+    const data = Buffer.from(this.raw.export());
+    const fd = fs.openSync(tmp, 'w', 0o644);
+    try {
+      fs.writeSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try { fs.renameSync(tmp, this.file); }
+    catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
   }
 }
 
@@ -93,6 +114,8 @@ function migrate(db: DB) {
   const pcols = new Set(db.all('PRAGMA table_info(projects)').map(c => c.name));
   if (!pcols.has('buffer_pct')) db.run('ALTER TABLE projects ADD COLUMN buffer_pct INTEGER NOT NULL DEFAULT 15');
   if (!pcols.has('target_date')) db.run('ALTER TABLE projects ADD COLUMN target_date TEXT');
+  // ספריית סרטונים: טבלאות media_* חדשות ועמודת הרשאות וידאו לעובדים
+  migrateMedia(db, newId);
 }
 
 const SCHEMA = `

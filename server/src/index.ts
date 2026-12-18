@@ -14,6 +14,8 @@ import { autoCloseStaleTimers, closeDue } from './services/taskTimer';
 import { createClaudeSplitter } from './services/aiSplit';
 import { createClaudeStatusUpdater } from './services/aiStatus';
 import { createClaudeAssigneeSuggester } from './services/aiAssign';
+import { mediaConfigFromEnv } from './media/config';
+import { createMediaRuntime } from './media/runtime';
 
 async function main() {
   const dataDir = process.env.DATA_DIR ?? path.join(import.meta.dirname, '..', 'data');
@@ -36,11 +38,21 @@ async function main() {
   if (!splitter) console.log('ANTHROPIC_API_KEY לא הוגדר: פירוק משימות בעזרת AI כבוי.');
   const statusUpdater = process.env.ANTHROPIC_API_KEY ? createClaudeStatusUpdater() : null;
   const assigner = process.env.ANTHROPIC_API_KEY ? createClaudeAssigneeSuggester() : null;
-  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, statusUpdater, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  // ספריית סרטונים: קבצים בדיסק תחת MEDIA_ROOT (ברירת מחדל DATA_DIR/media), מטא־נתונים במסד
+  const mediaCfg = mediaConfigFromEnv(dataDir);
+  const cfgRef: { io?: Server } = {};
+  const media = createMediaRuntime(db, mediaCfg, { io: () => cfgRef.io });
+  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
-  const server = http.createServer(createApp(cfg));
+  const app = createApp(cfg);
+  const server = http.createServer(app);
   const io = new Server(server, { cors: production ? undefined : { origin: true, credentials: true } });
   cfg.io = io;
+  cfgRef.io = io;
+  media.jobs.recover();
+  media.tools.available().then(t => console.log(`ספריית סרטונים: ffprobe ${t.ffprobe ? 'זמין' : 'חסר'}, ffmpeg ${t.ffmpeg ? 'זמין' : 'חסר'}; שיתוף חיצוני ${mediaCfg.sharingEnabled ? 'פעיל' : 'כבוי'}.`));
+  // תחזוקת מדיה: העלאות שנזנחו, קבצים זמניים וסל מחזור, פעם בשעה
+  cron.schedule('17 * * * *', () => { try { app.mediaMaintenance?.(); } catch (e) { console.error('media maintenance failed', e); } });
 
   io.use((socket, next) => {
     try {

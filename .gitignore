@@ -6,3 +6,8 @@ build/
 *.log
 .DS_Store
 server/data/
+# ספריית סרטונים: קבצי מדיה, מסדים וגיבויים לעולם לא נכנסים ל-Git
+real-time-media/
+*.sqlite
+*.sqlite.tmp-*
+*.part

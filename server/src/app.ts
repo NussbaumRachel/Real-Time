@@ -7,6 +7,10 @@ import ExcelJS from 'exceljs';
 import { z, ZodError } from 'zod';
 import type { Server as IOServer } from 'socket.io';
 import { DB, newId, Row } from './db';
+import { HttpError } from './errors';
+import type { MediaRuntime } from './media/runtime';
+import { createMediaRouter, videoPermsForMe } from './media/routes';
+import { createShareRouter } from './media/share';
 import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf } from './services/clock';
 import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
@@ -33,14 +37,11 @@ export interface AppConfig {
   statusUpdater?: StatusUpdater | null;
   /** הצעת עובד מתאים למשימה בעזרת AI (גם היא דורשת ANTHROPIC_API_KEY) */
   assigner?: AssigneeSuggester | null;
+  /** ספריית סרטונים. בלי runtime המודול לא נטען (למשל בבדיקות הישנות). */
+  media?: MediaRuntime;
 }
 type User = { id: string; role: 'EMPLOYEE' | 'MANAGER'; name: string };
 
-class HttpError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
-}
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'תאריך לא תקין');
 const monthStr = z.string().regex(/^\d{4}-\d{2}$/, 'חודש לא תקין');
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעה לא תקינה');
@@ -121,6 +122,8 @@ export function createApp(cfg: AppConfig) {
       res.json(publicEmployee(e));
     },
   );
+  // דף שיתוף ללקוח חיצוני: ציבורי, לפני האימות. כבוי כל עוד MEDIA_SHARING_ENABLED לא הופעל.
+  if (cfg.media) api.use('/share', createShareRouter(cfg.media, cfg.jwtSecret, !!cfg.production));
   api.post('/auth/logout', (_req, res) => {
     res.clearCookie('token');
     res.json({ ok: true });
@@ -130,8 +133,10 @@ export function createApp(cfg: AppConfig) {
 
   api.get('/me', (_req, res) => {
     const e = db.get('SELECT * FROM employees WHERE id=?', [me(res).id])!;
-    res.json({ ...publicEmployee(e), clock: clockState(me(res).id) });
+    res.json({ ...publicEmployee(e), clock: clockState(me(res).id), videoPerms: cfg.media ? videoPermsForMe(e) : [] });
   });
+  const media = cfg.media ? createMediaRouter(cfg.media, audit) : null;
+  if (media) api.use('/media', media.router);
 
   // ---------- חישובי עזר ----------
   /** סך שניות נטו לכל יום מקומי בטווח */
@@ -1075,12 +1080,15 @@ export function createApp(cfg: AppConfig) {
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ZodError) return void res.status(400).json({ error: err.issues[0]?.message ?? 'קלט לא תקין', issues: err.issues });
-    if (err instanceof HttpError || err instanceof ClockError || err instanceof TimerError || err instanceof SplitError) return void res.status(err.status).json({ error: err.message });
+    if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message, ...(err.extra ?? {}) });
+    if (err instanceof ClockError || err instanceof TimerError || err instanceof SplitError) return void res.status(err.status).json({ error: err.message });
+    // גוף בקשה גדול מהמותר (express.json / express.raw)
+    if ((err as { type?: string })?.type === 'entity.too.large') return void res.status(413).json({ error: 'הקובץ או הבקשה גדולים מהמותר.' });
     console.error('שגיאה לא צפויה:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'אירעה שגיאה בשרת.' });
   });
 
   /** מחכה שכל עדכוני הסטטוס שרצים ברקע יסתיימו (לבדיקות ולכיבוי מסודר) */
   const statusIdle = async () => { while (statusRuns.size) await Promise.allSettled([...statusRuns]); };
-  return Object.assign(app, { statusIdle });
+  return Object.assign(app, { statusIdle, mediaMaintenance: media?.maintenance });
 }
