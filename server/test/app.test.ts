@@ -1145,3 +1145,62 @@ describe('תחזית סיום לפרויקט', () => {
     await e.get(`/api/projects/${p.id}/forecast`).expect(404);
   });
 });
+
+describe('רישומי נוכחות לכל העובדים', () => {
+  it('מציג כניסה, יציאה, הפסקות וסטטוס לכל עובד, כולל מי שלא הגיע; רק למנהל', async () => {
+    const { db, login, managerId, empId } = await setup();
+    const sh = (emp: string, start: string, end: string | null, extra: { autoClosed?: boolean; needsFix?: boolean } = {}) => {
+      const id = newId();
+      db.run('INSERT INTO shifts(id,employee_id,start_at,end_at,auto_closed,needs_fix) VALUES(?,?,?,?,?,?)', [id, emp, start, end, extra.autoClosed ? 1 : 0, extra.needsFix ? 1 : 0]);
+      return id;
+    };
+    // שני 7.12: העובד 08:00–16:00 עם חצי שעה הפסקה; המנהל לא הגיע
+    const s1 = sh(empId, '2026-12-07T06:00:00Z', '2026-12-07T14:00:00Z');
+    db.run('INSERT INTO breaks(id,shift_id,start_at,end_at) VALUES(?,?,?,?)', [newId(), s1, '2026-12-07T10:00:00Z', '2026-12-07T10:30:00Z']);
+    // שלישי 8.12: המנהל נכנס באיחור (10:30) והמשמרת נסגרה אוטומטית; העובד לא הגיע
+    sh(managerId, '2026-12-08T08:30:00Z', '2026-12-08T20:30:00Z', { autoClosed: true, needsFix: true });
+
+    const m = await login('m@test.com');
+    const r = (await m.get('/api/attendance/log?from=2026-12-07&to=2026-12-08').expect(200)).body;
+    const find = (name: string, day: string) => r.rows.find((x: any) => x.name === name && x.day === day);
+    expect(find('דוד בדיקה', '2026-12-07')).toMatchObject({ status: 'DONE', breakSec: 1800, netSec: 7.5 * 3600, late: false, breaks: 1 });
+    expect(find('מנהל בדיקה', '2026-12-07')).toMatchObject({ status: 'ABSENT', startAt: null });
+    expect(find('מנהל בדיקה', '2026-12-08')).toMatchObject({ status: 'NEEDS_FIX', late: true });
+    expect(find('דוד בדיקה', '2026-12-08')).toMatchObject({ status: 'ABSENT' });
+    expect(r.rows[0].day).toBe('2026-12-08'); // החדש ביותר למעלה
+    expect(r.rows.filter((x: any) => x.day === '2026-12-08').map((x: any) => x.status)).toEqual(['NEEDS_FIX', 'ABSENT']); // מי שלא הגיע בסוף
+    expect(r.summary).toMatchObject({ late: 1, needsFix: 1, includesToday: false });
+
+    // יום עבודה שבו אף אחד לא נכנס (משרד סגור) לא מציג את כולם כנעדרים
+    const closed = (await m.get('/api/attendance/log?from=2026-12-09&to=2026-12-09').expect(200)).body.rows;
+    expect(closed).toEqual([]);
+    const late = (await m.get('/api/attendance/log?from=2026-12-07&to=2026-12-08&status=LATE').expect(200)).body.rows;
+    expect(late.map((x: any) => x.name)).toEqual(['מנהל בדיקה']);
+    const one = (await m.get(`/api/attendance/log?from=2026-12-07&to=2026-12-08&employeeId=${empId}`).expect(200)).body.rows;
+    expect(new Set(one.map((x: any) => x.employeeId))).toEqual(new Set([empId]));
+
+    const x = await m.get('/api/attendance/log?from=2026-12-07&to=2026-12-08&format=xlsx').buffer(true).expect(200);
+    expect(x.headers['content-type']).toContain('spreadsheetml');
+    await m.get('/api/attendance/log?from=2026-12-08&to=2026-12-07').expect(400);
+    await m.get('/api/attendance/log?from=2026-01-01&to=2026-12-31').expect(400);
+
+    const e = await login('e@test.com');
+    await e.get('/api/attendance/log?from=2026-12-07&to=2026-12-08').expect(403);
+  });
+
+  it('משמרת פתוחה היום מופיעה כ"בעבודה" ואחרי יציאה להפסקה כ"בהפסקה"', async () => {
+    const { login } = await setup();
+    const e = await login('e@test.com');
+    const m = await login('m@test.com');
+    const today = localDay(new Date());
+    await e.post('/api/clock/in').expect(200);
+    const q = `/api/attendance/log?from=${today}&to=${today}`;
+    let r = (await m.get(q).expect(200)).body;
+    expect(r.rows.find((x: any) => x.name === 'דוד בדיקה')).toMatchObject({ status: 'WORKING', open: true, endAt: null });
+    expect(r.summary).toMatchObject({ arrivedToday: 1, working: 1, includesToday: true });
+    await e.post('/api/clock/break').expect(200);
+    r = (await m.get(q).expect(200)).body;
+    expect(r.rows.find((x: any) => x.name === 'דוד בדיקה')).toMatchObject({ status: 'ON_BREAK' });
+    expect(r.summary.onBreak).toBe(1);
+  });
+});

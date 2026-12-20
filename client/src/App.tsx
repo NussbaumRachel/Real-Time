@@ -11,6 +11,7 @@ import Reports from './views/Reports';
 import TaskTimeReport from './views/TaskTimeReport';
 import Requests from './views/Requests';
 import Team from './views/Team';
+import AttendanceLog from './views/AttendanceLog';
 import Payroll from './views/Payroll';
 import Admin from './views/Admin';
 import Library from './views/media/Library';
@@ -31,6 +32,7 @@ const TABS = [
   { id: 'requests', label: 'בקשות', icon: 'event_note', all: true },
   { id: 'videos', label: 'ספריית סרטונים', icon: 'video_library', all: true },
   { id: 'team', label: 'דשבורד צוות', icon: 'groups', all: false },
+  { id: 'attendance-log', label: 'רישומי נוכחות', icon: 'fact_check', all: false },
   { id: 'payroll', label: 'שכר', icon: 'payments', all: false },
   { id: 'admin', label: 'ניהול', icon: 'admin_panel_settings', all: false },
 ] as const;
@@ -168,7 +170,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   useSocketEvent('video:mention', useCallback((p: any) => { notify(`🎬 ${p.authorName} הזכיר/ה אותך בסרטון "${p.videoTitle}"`); }, [notify]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, payroll: Payroll, admin: Admin, videos: Library }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, 'attendance-log': AttendanceLog, payroll: Payroll, admin: Admin, videos: Library }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
   return (
     <>
       <aside>

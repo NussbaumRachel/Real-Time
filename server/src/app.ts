@@ -49,6 +49,8 @@ const SPEC_MAX = 100_000;
 /** הערכת זמן למשימה, בדקות: עד 100 שעות */
 const estimateMin = z.number().int('הערכת הזמן צריכה להיות במספר שלם של דקות').min(1, 'הערכת זמן חייבת להיות חיובית').max(6000, 'הערכת זמן עד 100 שעות');
 const round2 = (n: number) => Math.round(n * 100) / 100;
+const hhmmFmt = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Jerusalem' });
+const timeHHMM = (iso: string) => hhmmFmt.format(new Date(iso));
 /** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
 const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title,
   (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id) sub_total,
@@ -243,6 +245,100 @@ export function createApp(cfg: AppConfig) {
         };
       }),
     );
+  });
+
+  // ---------- רישומי נוכחות לכל העובדים (מנהלים) ----------
+  // שורה לכל משמרת, ולימי עבודה בלי משמרת: "לא הגיע/ה" או "בחופשה/מחלה". הסטטוס מחושב מהנתונים, לא נשמר.
+  type LogStatus = 'WORKING' | 'ON_BREAK' | 'DONE' | 'AUTO_CLOSED' | 'NEEDS_FIX' | 'ABSENT' | 'LEAVE';
+  const LOG_STATUS_HE: Record<LogStatus, string> = {
+    WORKING: 'בעבודה', ON_BREAK: 'בהפסקה', DONE: 'הסתיים', AUTO_CLOSED: 'נסגר אוטומטית', NEEDS_FIX: 'דורש תיקון', ABSENT: 'לא הגיע/ה', LEAVE: 'חופשה / מחלה',
+  };
+  const logQ = z
+    .object({
+      from: isoDate, to: isoDate, employeeId: z.string().optional(),
+      status: z.enum(['ALL', 'WORKING', 'ON_BREAK', 'DONE', 'AUTO_CLOSED', 'NEEDS_FIX', 'ABSENT', 'LEAVE', 'LATE']).default('ALL'),
+      format: z.enum(['json', 'xlsx']).default('json'),
+    })
+    .refine(q => q.from <= q.to, 'טווח התאריכים אינו תקין.')
+    .refine(q => q.to <= addDays(q.from, 92), 'אפשר להציג עד 93 ימים בבת אחת.');
+  function attendanceLog(q: { from: string; to: string; employeeId?: string }) {
+    const now = new Date();
+    const today = localDay(now);
+    const set = getSettings(db);
+    const [wh, wm] = set.workdayStart.split(':').map(Number);
+    const lateLimit = wh * 60 + wm + set.lateThresholdMin;
+    const emps = db.all(`SELECT id,name,job_title,active FROM employees ${q.employeeId ? 'WHERE id=?' : ''} ORDER BY name`, q.employeeId ? [q.employeeId] : []);
+    const rows: {
+      id: string; employeeId: string; name: string; jobTitle: string | null; day: string; startAt: string | null; endAt: string | null;
+      breakSec: number; netSec: number; breaks: number; status: LogStatus; late: boolean; location: string | null; open: boolean;
+    }[] = [];
+    // ימים שבהם אף אחד בחברה לא נכנס (שישי, חג, משרד סגור) לא נחשבים יום היעדרות לכולם. היום תמיד נבדק.
+    const activeDays = new Set(
+      db.all('SELECT start_at FROM shifts WHERE start_at>=? AND start_at<?', [addDays(q.from, -1) + 'T00:00:00Z', addDays(q.to, 2) + 'T00:00:00Z']).map(s => localDay(s.start_at)),
+    );
+    activeDays.add(today);
+    for (const e of emps) {
+      const shifts = db
+        .all('SELECT * FROM shifts WHERE employee_id=? AND start_at>=? AND start_at<? ORDER BY start_at', [e.id, addDays(q.from, -1) + 'T00:00:00Z', addDays(q.to, 2) + 'T00:00:00Z'])
+        .filter(s => localDay(s.start_at) >= q.from && localDay(s.start_at) <= q.to);
+      const days = new Set<string>();
+      for (const s of shifts) {
+        const day = localDay(s.start_at);
+        const firstOfDay = !days.has(day);
+        days.add(day);
+        const t = shiftTotals(db, s, now);
+        const openBr = !s.end_at && t.breaks.some(b => !b.end_at);
+        const status: LogStatus = !s.end_at ? (openBr ? 'ON_BREAK' : 'WORKING') : s.needs_fix ? 'NEEDS_FIX' : s.auto_closed ? 'AUTO_CLOSED' : 'DONE';
+        rows.push({
+          id: s.id, employeeId: e.id, name: e.name, jobTitle: e.job_title ?? null, day, startAt: s.start_at, endAt: s.end_at ?? null,
+          breakSec: t.breakSec, netSec: t.netSec, breaks: t.breaks.length, status, late: firstOfDay && localMinutes(s.start_at) > lateLimit,
+          location: s.location ?? null, open: !s.end_at,
+        });
+      }
+      // ימי עבודה עד היום בלי שום משמרת (רק לעובדים פעילים)
+      if (!e.active) continue;
+      const leave = approvedLeaveDaySet(e.id, q.from, q.to);
+      for (let d = q.from; d <= q.to && d <= today; d = addDays(d, 1)) {
+        if (days.has(d) || !isWorkday(d, set.hebrewCalendar) || !activeDays.has(d)) continue;
+        rows.push({
+          id: `${e.id}:${d}`, employeeId: e.id, name: e.name, jobTitle: e.job_title ?? null, day: d, startAt: null, endAt: null,
+          breakSec: 0, netSec: 0, breaks: 0, status: leave.has(d) ? 'LEAVE' : 'ABSENT', late: false, location: null, open: false,
+        });
+      }
+    }
+    // החדש ביותר למעלה; בתוך יום — לפי שעת כניסה, ומי שלא הגיע בסוף
+    rows.sort((a, b) => {
+      if (a.day !== b.day) return a.day < b.day ? 1 : -1;
+      if (!a.startAt !== !b.startAt) return a.startAt ? -1 : 1; // מי שלא הגיע בסוף היום
+      if (a.startAt && b.startAt && a.startAt !== b.startAt) return a.startAt < b.startAt ? -1 : 1;
+      return a.name.localeCompare(b.name, 'he');
+    });
+    return { rows, today };
+  }
+  api.get('/attendance/log', manager, async (req, res) => {
+    const q = logQ.parse(req.query);
+    const { rows: all, today } = attendanceLog(q);
+    const rows = q.status === 'ALL' ? all : q.status === 'LATE' ? all.filter(r => r.late) : all.filter(r => r.status === q.status);
+    const todayRows = all.filter(r => r.day === today);
+    const summary = {
+      arrivedToday: new Set(todayRows.filter(r => r.startAt).map(r => r.employeeId)).size,
+      working: all.filter(r => r.status === 'WORKING').length,
+      onBreak: all.filter(r => r.status === 'ON_BREAK').length,
+      absentToday: todayRows.filter(r => r.status === 'ABSENT').length,
+      late: all.filter(r => r.late).length,
+      needsFix: all.filter(r => r.status === 'NEEDS_FIX').length,
+      netSec: all.reduce((a, r) => a + r.netSec, 0),
+      includesToday: q.from <= today && today <= q.to,
+    };
+    if (q.format === 'xlsx') {
+      const t = (iso: string | null) => (iso ? timeHHMM(iso) : '');
+      return sendXlsx(
+        res, `attendance-log-${q.from}_${q.to}`,
+        ['תאריך', 'עובד/ת', 'תפקיד', 'כניסה', 'יציאה', 'הפסקות (דק׳)', 'שעות נטו', 'סטטוס', 'איחור', 'מיקום'],
+        rows.map(r => [r.day, r.name, r.jobTitle ?? '', t(r.startAt), r.open ? '' : t(r.endAt), Math.round(r.breakSec / 60), round2(r.netSec / 3600), LOG_STATUS_HE[r.status], r.late ? 'כן' : '', r.location ?? '']),
+      );
+    }
+    res.json({ summary, rows });
   });
 
   const bucket = (hours: number, absent: boolean) =>
