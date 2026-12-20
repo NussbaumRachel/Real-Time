@@ -36,7 +36,7 @@ async function main() {
   if (!splitter) console.log('ANTHROPIC_API_KEY לא הוגדר: פירוק משימות בעזרת AI כבוי.');
   const statusUpdater = process.env.ANTHROPIC_API_KEY ? createClaudeStatusUpdater() : null;
   const assigner = process.env.ANTHROPIC_API_KEY ? createClaudeAssigneeSuggester() : null;
-  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, statusUpdater, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  const cfg: AppConfig = { db, jwtSecret, production, uploadDir: path.join(dataDir, 'uploads'), splitter, assigner, statusUpdater, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
   const server = http.createServer(createApp(cfg));
   const io = new Server(server, { cors: production ? undefined : { origin: true, credentials: true } });

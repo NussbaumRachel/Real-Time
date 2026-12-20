@@ -17,6 +17,18 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   return res.json();
 }
 
+/** העלאת קובץ כגוף הבקשה (בלי multipart). שם הקובץ עובר בכותרת, מקודד. */
+export async function uploadFile<T = any>(path: string, file: File): Promise<T> {
+  const res = await fetch('/api' + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
+    body: file,
+    credentials: 'same-origin',
+  });
+  if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? 'העלאת הקובץ נכשלה.');
+  return res.json();
+}
+
 /** הורדת קובץ (אקסל) עם בדיקת שגיאה */
 export async function download(path: string, filename: string) {
   const res = await fetch('/api' + path, { credentials: 'same-origin' });

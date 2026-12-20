@@ -1145,3 +1145,62 @@ describe('תחזית סיום לפרויקט', () => {
     await e.get(`/api/projects/${p.id}/forecast`).expect(404);
   });
 });
+
+describe('קבצים מצורפים', () => {
+  const html = Buffer.from('<h1>דמו</h1><script>1</script>');
+  const upload = (agent: request.Agent, url: string, name: string, data: Buffer = html) =>
+    agent.post(url).set('Content-Type', 'application/octet-stream').set('X-File-Name', encodeURIComponent(name)).send(data);
+
+  it('מנהל מעלה דמו HTML לפרויקט, וכולם מקבלים אותו בארגז חול', async () => {
+    const { login } = await setup();
+    const m = await login('m@test.com');
+    const p = (await m.post('/api/projects').send({ name: 'פרויקט' }).expect(201)).body;
+    const a = (await upload(m, `/api/projects/${p.id}/attachments`, 'דמו.html').expect(201)).body;
+    expect(a).toMatchObject({ name: 'דמו.html', size: html.length, inline: true });
+    const e = await login('e@test.com');
+    expect((await e.get(`/api/projects/${p.id}/attachments`).expect(200)).body).toHaveLength(1);
+    const f = await e.get(`/api/attachments/${a.id}`).expect(200);
+    expect(f.headers['content-type']).toMatch(/text\/html/);
+    expect(f.headers['content-security-policy']).toMatch(/^sandbox/);
+    expect(f.headers['content-security-policy']).not.toMatch(/allow-same-origin/);
+    expect(f.headers['content-disposition']).toMatch(/^inline/);
+    expect((await e.get(`/api/attachments/${a.id}?download=1`).expect(200)).headers['content-disposition']).toMatch(/^attachment/);
+  });
+  it('עובד לא מעלה ולא מוחק קבצי פרויקט; מנהל מוחק', async () => {
+    const { login } = await setup();
+    const m = await login('m@test.com');
+    const e = await login('e@test.com');
+    const p = (await m.post('/api/projects').send({ name: 'פרויקט' }).expect(201)).body;
+    await upload(e, `/api/projects/${p.id}/attachments`, 'x.html').expect(403);
+    const a = (await upload(m, `/api/projects/${p.id}/attachments`, 'x.zip', Buffer.from('zip')).expect(201)).body;
+    expect(a.inline).toBe(false);
+    await e.delete(`/api/attachments/${a.id}`).expect(404);
+    await m.delete(`/api/attachments/${a.id}`).expect(200);
+    await m.get(`/api/attachments/${a.id}`).expect(404);
+  });
+  it('בלי התחברות אי אפשר להוריד; קובץ ריק נדחה', async () => {
+    const { login, app } = await setup();
+    const m = await login('m@test.com');
+    const p = (await m.post('/api/projects').send({ name: 'פרויקט' }).expect(201)).body;
+    await upload(m, `/api/projects/${p.id}/attachments`, 'x.html', Buffer.alloc(0)).expect(400);
+    const a = (await upload(m, `/api/projects/${p.id}/attachments`, '../../evil.html').expect(201)).body;
+    expect(a.name).toBe('evil.html');
+    await request(app).get(`/api/attachments/${a.id}`).expect(401);
+  });
+  it('קובץ בהודעה על משימה: מעלים, שולחים עם ההודעה, והקובץ מופיע בשיחה', async () => {
+    const { login, empId } = await setup();
+    const m = await login('m@test.com');
+    const t = (await m.post('/api/tasks').send({ title: 'משימה', assigneeId: empId }).expect(201)).body;
+    const a = (await upload(m, `/api/tasks/${t.id}/attachments`, 'צילום.png', Buffer.from('png')).expect(201)).body;
+    // קובץ שעוד לא נשלח לא גלוי לאחרים
+    const e = await login('e@test.com');
+    await e.get(`/api/attachments/${a.id}`).expect(404);
+    await e.post(`/api/tasks/${t.id}/comments`).send({ body: 'x', attachmentIds: [a.id] }).expect(400); // לא שלו
+    const c = (await m.post(`/api/tasks/${t.id}/comments`).send({ body: '', attachmentIds: [a.id] }).expect(201)).body;
+    expect(c.attachments).toEqual([expect.objectContaining({ id: a.id, name: 'צילום.png' })]);
+    expect((await e.get(`/api/tasks/${t.id}/comments`).expect(200)).body[0].attachments).toHaveLength(1);
+    await e.get(`/api/attachments/${a.id}`).expect(200);
+    await m.delete(`/api/attachments/${a.id}`).expect(404); // אחרי שליחה אי אפשר למחוק
+    await m.post(`/api/tasks/${t.id}/comments`).send({ body: '' }).expect(400);
+  });
+});
