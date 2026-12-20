@@ -17,6 +17,39 @@ export function effectiveEnd(e: Row, now = new Date()): string {
   return now.toISOString();
 }
 export const entrySeconds = (e: Row, now = new Date()) => secondsBetween(e.start_at, effectiveEnd(e, now));
+
+export interface Slice { from: number; to: number; sec: number }
+/**
+ * הקצאת זמן לרשומות כך שזמן חופף של שעונים מקבילים של אותו עובד לא נספר פעמיים:
+ * כל קטע זמן מתחלק שווה בשווה בין השעונים שרצים בו. סך הזמן של עובד לעולם לא עולה על הזמן שעבר בפועל.
+ * מחזיר לכל רשומה את הקטעים שהוקצו לה (מילישניות מוחלטות + שניות).
+ */
+export function allocateEntries(db: DB, entries: Row[], now = new Date()): Map<string, Slice[]> {
+  const out = new Map<string, Slice[]>();
+  const wanted = new Set(entries.map(e => e.id as string));
+  for (const id of wanted) out.set(id, []);
+  const employees = [...new Set(entries.map(e => e.employee_id as string))];
+  for (const emp of employees) {
+    const all = db.all('SELECT * FROM task_time_entries WHERE employee_id=?', [emp])
+      .map(e => ({ id: e.id as string, from: Date.parse(e.start_at), to: Date.parse(effectiveEnd(e, now)) }))
+      .filter(e => e.to > e.from);
+    const points = [...new Set(all.flatMap(e => [e.from, e.to]))].sort((a, b) => a - b);
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i], b = points[i + 1];
+      const active = all.filter(e => e.from <= a && e.to >= b);
+      for (const e of active)
+        if (wanted.has(e.id)) out.get(e.id)!.push({ from: a, to: b, sec: (b - a) / 1000 / active.length });
+    }
+  }
+  return out;
+}
+/** סך השניות שהוקצו לרשומה, אפשר להגביל לטווח [from,to) במילישניות */
+export const sliceSeconds = (slices: Slice[] | undefined, from = -Infinity, to = Infinity) =>
+  (slices ?? []).reduce((s, x) => {
+    const lo = Math.max(x.from, from), hi = Math.min(x.to, to);
+    return hi > lo ? s + x.sec * ((hi - lo) / (x.to - x.from)) : s;
+  }, 0);
+
 const isRunning = (e: Row, now = new Date()) => !e.end_at && !(e.auto_stop_at && e.auto_stop_at <= now.toISOString());
 
 export function runningTimers(db: DB, employeeId: string, now = new Date()) {
@@ -96,9 +129,10 @@ export function taskTimeSummary(db: DB, taskIds: string[], employeeId: string, n
   if (!taskIds.length) return out;
   const rows = db.all(`SELECT * FROM task_time_entries WHERE task_id IN (${taskIds.map(() => '?').join(',')})`, taskIds);
   for (const id of taskIds) out.set(id, { trackedSec: 0, myRunningSince: null, myAutoStopAt: null });
+  const alloc = allocateEntries(db, rows, now);
   for (const e of rows) {
     const s = out.get(e.task_id)!;
-    s.trackedSec += entrySeconds(e, now);
+    s.trackedSec += sliceSeconds(alloc.get(e.id));
     if (e.employee_id === employeeId && isRunning(e, now)) { s.myRunningSince = e.start_at; s.myAutoStopAt = e.auto_stop_at; }
   }
   return out;

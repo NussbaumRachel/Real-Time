@@ -2,7 +2,7 @@ import { DB } from '../db';
 import { dayInfo } from './calendar';
 import { getSettings } from './settings';
 import { calibrate, doneTasks } from './taskHistory';
-import { entrySeconds } from './taskTimer';
+import { allocateEntries, sliceSeconds } from './taskTimer';
 import { addDays, localDay } from './time';
 
 /**
@@ -164,9 +164,11 @@ export function projectForecast(db: DB, projectId: string, now = new Date()): Fo
      WHERE t.status<>'DONE' AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)`,
   );
   const tracked = new Map<string, number>();
-  if (rows.length)
-    for (const e of db.all(`SELECT * FROM task_time_entries WHERE task_id IN (${rows.map(() => '?').join(',')})`, rows.map(r => r.id)))
-      tracked.set(e.task_id, (tracked.get(e.task_id) ?? 0) + entrySeconds(e, now) / 60);
+  if (rows.length) {
+    const entries = db.all(`SELECT * FROM task_time_entries WHERE task_id IN (${rows.map(() => '?').join(',')})`, rows.map(r => r.id));
+    const alloc = allocateEntries(db, entries, now);
+    for (const e of entries) tracked.set(e.task_id, (tracked.get(e.task_id) ?? 0) + sliceSeconds(alloc.get(e.id)) / 60);
+  }
   const openLeaves: ForecastTask[] = rows.map(r => ({
     id: r.id, projectId: r.project_id ?? null, assigneeId: r.assignee_id ?? null,
     estimateMin: r.estimate_min ?? null, trackedMin: tracked.get(r.id) ?? 0,

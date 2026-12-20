@@ -1004,11 +1004,37 @@ describe('דוח זמן על משימות', () => {
   });
 });
 
+describe('שעונים במקביל', () => {
+  it('זמן חופף של שעונים מקבילים מתחלק ביניהם ולא נספר פעמיים', async () => {
+    const { allocateEntries, sliceSeconds } = await import('../src/services/taskTimer');
+    const s = await setup();
+    const a = await s.login('e@test.com');
+    const mk = async (title: string) => (await a.post('/api/tasks').send({ title }).expect(201)).body;
+    const [t1, t2] = [await mk('א'), await mk('ב')];
+    const ins = (taskId: string, from: string, to: string) => {
+      const id = newId();
+      s.db.run('INSERT INTO task_time_entries(id,task_id,employee_id,start_at,end_at) VALUES(?,?,?,?,?)', [id, taskId, s.empId, from, to]);
+      return id;
+    };
+    // שעה אחת: א' 08:00-09:00, ב' 08:00-09:00 במקביל, ועוד חצי שעה לב' לבד
+    const e1 = ins(t1.id, '2026-12-01T08:00:00Z', '2026-12-01T09:00:00Z');
+    const e2 = ins(t2.id, '2026-12-01T08:00:00Z', '2026-12-01T09:30:00Z');
+    const entries = s.db.all('SELECT * FROM task_time_entries WHERE employee_id=?', [s.empId]);
+    const alloc = allocateEntries(s.db, entries);
+    expect(sliceSeconds(alloc.get(e1))).toBe(1800);
+    expect(sliceSeconds(alloc.get(e2))).toBe(3600);
+    // סך הזמן = 90 דקות אמיתיות, לא 150
+    expect(sliceSeconds(alloc.get(e1)) + sliceSeconds(alloc.get(e2))).toBe(5400);
+  });
+});
+
 describe('לימוד מהזמנים בפועל', () => {
+  let finishedCount = 0;
   /** משימה שהושלמה עם הערכה וזמן שנמדד */
   async function finished(s: Awaited<ReturnType<typeof setup>>, a: any, title: string, estimateMin: number | null, actualMin: number, projectId?: string) {
     const t = (await a.post('/api/tasks').send({ title, estimateMin, projectId }).expect(201)).body;
-    const start = new Date('2026-12-01T08:00:00Z');
+    // כל משימה ביום משלה, כדי שהזמנים לא יחפפו (זמן חופף מתחלק בין השעונים)
+    const start = new Date(Date.parse('2026-12-01T08:00:00Z') + finishedCount++ * 86_400_000);
     s.db.run('INSERT INTO task_time_entries(id,task_id,employee_id,start_at,end_at) VALUES(?,?,?,?,?)',
       [newId(), t.id, s.empId, start.toISOString(), new Date(start.getTime() + actualMin * 60_000).toISOString()]);
     await a.patch(`/api/tasks/${t.id}`).send({ status: 'DONE' }).expect(200);

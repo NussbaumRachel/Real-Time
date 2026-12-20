@@ -1,5 +1,5 @@
 import { DB } from '../db';
-import { entrySeconds } from './taskTimer';
+import { allocateEntries, sliceSeconds } from './taskTimer';
 
 /**
  * היסטוריה של משימות שהושלמו: כמה הוערך וכמה לקח בפועל (לפי שעוני המשימות).
@@ -31,8 +31,9 @@ export function doneTasks(db: DB, opts: { assigneeId?: string } = {}, now = new 
   );
   if (!rows.length) return [];
   const sec = new Map<string, number>();
-  for (const e of db.all(`SELECT * FROM task_time_entries WHERE task_id IN (${rows.map(() => '?').join(',')})`, rows.map(r => r.id)))
-    sec.set(e.task_id, (sec.get(e.task_id) ?? 0) + entrySeconds(e, now));
+  const entries = db.all(`SELECT * FROM task_time_entries WHERE task_id IN (${rows.map(() => '?').join(',')})`, rows.map(r => r.id));
+  const alloc = allocateEntries(db, entries, now);
+  for (const e of entries) sec.set(e.task_id, (sec.get(e.task_id) ?? 0) + sliceSeconds(alloc.get(e.id)));
   return rows
     .map(r => ({
       id: r.id, title: r.title, projectId: r.project_id ?? null, projectName: r.project_name ?? null, assigneeId: r.assignee_id ?? null,

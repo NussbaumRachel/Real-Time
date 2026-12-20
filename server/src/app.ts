@@ -24,7 +24,7 @@ import { cleanFileName, isInline, MAX_ATTACHMENT_BYTES, MAX_COMMENT_ATTACHMENTS,
 import { taskTimeReport, TaskTimeRow } from './services/taskReport';
 import { calibrate, doneTasks, historyFor } from './services/taskHistory';
 import { DEFAULT_BUFFER_PCT, projectForecast } from './services/projectForecast';
-import { applyStopDecisions, entrySeconds, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
+import { allocateEntries, applyStopDecisions, sliceSeconds, runningTimers, startTimer, stopAllOnTask, stopTimer, taskTimeSummary, TimerError } from './services/taskTimer';
 import { addDays, dayOfWeek, localDay, localMinutes, localToUtc, monthOf, monthRange, weekStart } from './services/time';
 
 export interface AppConfig {
@@ -916,9 +916,9 @@ export function createApp(cfg: AppConfig) {
     const since = new Date(now.getTime() - 30 * 86400_000).toISOString();
     return db.all('SELECT id,name,job_title FROM employees WHERE active=1 ORDER BY name').map(e => {
       const open = db.get(`SELECT COUNT(*) n, COALESCE(SUM(estimate_min),0) m FROM tasks WHERE assignee_id=? AND status<>'DONE'`, [e.id])!;
-      const tracked = db
-        .all('SELECT * FROM task_time_entries WHERE employee_id=? AND start_at>=?', [e.id, since])
-        .reduce((s, x) => s + entrySeconds(x, now), 0);
+      const mine = db.all('SELECT * FROM task_time_entries WHERE employee_id=? AND start_at>=?', [e.id, since]);
+      const alloc = allocateEntries(db, mine, now);
+      const tracked = mine.reduce((s, x) => s + sliceSeconds(alloc.get(x.id)), 0);
       // משימות שסיים, עם הזמן שלקחו לו בפועל. משימות שלא נמדדו מופיעות בלי זמן.
       const measured = doneTasks(db, { assigneeId: e.id }, now);
       const recent = db.all(

@@ -1,5 +1,5 @@
 import { DB } from '../db';
-import { effectiveEnd } from './taskTimer';
+import { allocateEntries, sliceSeconds } from './taskTimer';
 import { addDays, localToUtc } from './time';
 
 export interface TaskTimeRow {
@@ -46,17 +46,17 @@ export function taskTimeReport(
     params,
   );
   const rows = new Map<string, TaskTimeRow>();
+  const alloc = allocateEntries(db, entries, now);
   for (const e of entries) {
-    const from = Math.max(Date.parse(e.start_at), Date.parse(start));
-    const to = Math.min(Date.parse(effectiveEnd(e, now)), Date.parse(end));
-    if (to <= from) continue;
+    const seconds = sliceSeconds(alloc.get(e.id), Date.parse(start), Date.parse(end));
+    if (seconds <= 0) continue;
     const key = `${e.task_id}|${e.employee_id}`;
     const row = rows.get(key) ?? {
       taskId: e.task_id, title: e.title, status: e.status, projectId: e.project_id ?? null, projectName: e.project_name ?? null,
       parentTitle: e.parent_title ?? null, employeeId: e.employee_id, employeeName: e.employee_name, seconds: 0,
       estimateMin: e.estimate_min ?? null,
     };
-    row.seconds += Math.round((to - from) / 1000);
+    row.seconds += Math.round(seconds);
     rows.set(key, row);
   }
   return [...rows.values()].sort((a, b) => b.seconds - a.seconds);
