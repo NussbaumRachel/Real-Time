@@ -358,3 +358,5 @@ input.num{width:90px}
 .forecast .facts{margin:0;padding-inline-start:18px;font-size:14px;line-height:1.7}
 .forecast .warn{color:var(--o-d)}
 .d-block{display:block}
+
+.notif-enable{margin-top:auto;width:100%;justify-content:center;gap:8px}.notif-enable+.who{margin-top:12px}

@@ -428,7 +428,7 @@ export function createApp(cfg: AppConfig) {
     // מעדכנים את מי שמעורב במשימה: האחראי, מי שהעלה אותה, מי שכבר השתתף בשיחה ומי ששאלו אותו
     const people = new Set<string>([t.assignee_id, t.created_by_id, b.toId, ...db.all('SELECT DISTINCT author_id a FROM task_comments WHERE task_id=?', [t.id]).map(r => r.a)]
       .filter((x): x is string => !!x && x !== me(res).id));
-    people.forEach(uid => cfg.io?.to(`user:${uid}`).emit('task:comment', out));
+    people.forEach(uid => cfg.io?.to(`user:${uid}`).emit('task:comment', { ...out, taskTitle: t.title }));
     if (b.toId) cfg.io?.to(`user:${b.toId}`).emit('task:question', { ...out, taskTitle: t.title });
     res.status(201).json(out);
   });
@@ -447,6 +447,7 @@ export function createApp(cfg: AppConfig) {
     ]);
     const out = taskFor(id, res);
     if (out.open) emitTask('task:open', out);
+    else if (assignee && assignee !== me(res).id) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
     res.status(201).json(out);
   });
   api.patch('/tasks/:id', (req, res) => {
@@ -473,6 +474,7 @@ export function createApp(cfg: AppConfig) {
     if (assignee !== t.assignee_id) {
       audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
       emitTask(assignee ? 'task:claimed' : 'task:open', out);
+      if (assignee && assignee !== me(res).id) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
     }
     if (b.status === 'DONE' && t.status !== 'DONE' && t.parent_id) notifyIfSubtasksDone(t.parent_id);
     res.json(out);

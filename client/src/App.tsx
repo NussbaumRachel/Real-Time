@@ -3,6 +3,7 @@ import { api } from './api';
 import { closeSocket, useSocketEvent } from './util';
 import { ToastProvider, useToast } from './toast';
 import { Logo } from './Logo';
+import { desktopPermission, requestDesktopPermission, showDesktopNotification } from './desktopNotify';
 import Clock from './views/Clock';
 import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
@@ -138,13 +139,37 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [questions, setQuestions] = useState<(TaskComment & { taskTitle: string })[]>([]);
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const clearFocus = useCallback(() => setFocusTaskId(null), []);
-  useSocketEvent('task:question', useCallback((q: TaskComment & { taskTitle: string }) => setQuestions(l => (l.some(x => x.id === q.id) ? l : [...l, q])), []));
+  const [notifPerm, setNotifPerm] = useState(desktopPermission());
+  const enableDesktop = async () => setNotifPerm(await requestDesktopPermission());
+  /** פותח את המערכת בלשונית הנכונה (ובמשימה הנכונה): קורה בלחיצה על התראת שולחן עבודה */
+  const openTarget = useCallback((target: { tab: string; taskId?: string }) => {
+    setTab(target.tab);
+    setFocusTaskId(target.taskId ?? null);
+  }, []);
+  /** הודעה בתוך האפליקציה + התראת שולחן עבודה שנפתחת בלחיצה */
+  const alertUser = useCallback((title: string, o: { body?: string; err?: boolean; tag?: string; target?: { tab: string; taskId?: string } } = {}) => {
+    notify(o.body ? `${title}: ${o.body}` : title, o.err);
+    showDesktopNotification(title, { body: o.body, tag: o.tag, onClick: () => o.target && openTarget(o.target) });
+  }, [notify, openTarget]);
+
+  useSocketEvent('task:question', useCallback((q: TaskComment & { taskTitle: string }) => {
+    setQuestions(l => (l.some(x => x.id === q.id) ? l : [...l, q]));
+    showDesktopNotification(`שאלה מ${q.authorName} על "${q.taskTitle}"`, { body: q.body, tag: `comment:${q.id}`, onClick: () => openTarget({ tab: 'tasks', taskId: q.taskId }) });
+  }, [openTarget]));
   const question = questions[0];
   const answer = () => { setTab('tasks'); setFocusTaskId(question.taskId); setQuestions(l => l.slice(1)); };
 
-  useSocketEvent('task:pinned', useCallback((t: any) => { notify(t.open ? `🔥 משימה פתוחה הוקפצה: ${t.title}` : `🔥 משימה הוקפצה אליך: ${t.title}`); bump(); }, [notify, bump]));
-  useSocketEvent('request:decided', useCallback((r: any) => { notify(r.status === 'APPROVED' ? 'הבקשה שלך אושרה ✔' : 'הבקשה שלך נדחתה', r.status !== 'APPROVED'); bump(); }, [notify, bump]));
-  useSocketEvent('task-timer:stopped', useCallback((p: any) => { notify(p.message); bump(); }, [notify, bump]));
+  // הודעה חדשה במשימה (שאלה ישירה מטופלת למעלה, כדי לא להתריע פעמיים)
+  useSocketEvent('task:comment', useCallback((c: TaskComment & { taskTitle?: string }) => {
+    if (c.toId === me.id) return;
+    showDesktopNotification(`הודעה חדשה מ${c.authorName}${c.taskTitle ? ` במשימה "${c.taskTitle}"` : ''}`, { body: c.body, tag: `comment:${c.id}`, onClick: () => openTarget({ tab: 'tasks', taskId: c.taskId }) });
+  }, [me.id, openTarget]));
+  // משימה חדשה ששויכה אליי
+  useSocketEvent('task:assigned', useCallback((t: any) => { alertUser('משימה חדשה בשבילך', { body: t.title, tag: `task:${t.id}`, target: { tab: 'tasks', taskId: t.id } }); bump(); }, [alertUser, bump]));
+
+  useSocketEvent('task:pinned', useCallback((t: any) => { alertUser(t.open ? '🔥 משימה פתוחה הוקפצה' : '🔥 משימה הוקפצה אליך', { body: t.title, tag: `task:${t.id}`, target: { tab: 'tasks', taskId: t.id } }); bump(); }, [alertUser, bump]));
+  useSocketEvent('request:decided', useCallback((r: any) => { alertUser(r.status === 'APPROVED' ? 'הבקשה שלך אושרה ✔' : 'הבקשה שלך נדחתה', { err: r.status !== 'APPROVED', tag: `request:${r.id}`, target: { tab: 'requests' } }); bump(); }, [alertUser, bump]));
+  useSocketEvent('task-timer:stopped', useCallback((p: any) => { alertUser(p.message, { tag: `timer:${p.taskId}`, target: { tab: 'tasks', taskId: p.taskId } }); bump(); }, [alertUser, bump]));
   // כל תתי־המשימות של משימה שלי הושלמו: מציעים לסמן גם אותה
   const [allDone, setAllDone] = useState<{ taskId: string; title: string; total: number } | null>(null);
   useSocketEvent('task:subtasks-done', useCallback((p: any) => { setAllDone(p); bump(); }, [bump]));
@@ -155,7 +180,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
     catch (e: any) { notify(e.message, true); }
     bump();
   };
-  useSocketEvent('shift:autoclosed', useCallback((p: any) => { notify(p.message, true); bump(); }, [notify, bump]));
+  useSocketEvent('shift:autoclosed', useCallback((p: any) => { alertUser(p.message, { err: true, tag: 'shift:autoclosed', target: { tab: 'requests' } }); bump(); }, [alertUser, bump]));
 
   const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, payroll: Payroll, admin: Admin }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
   return (
@@ -172,6 +197,11 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             </button>
           ))}
         </nav>
+        {notifPerm === 'default' && (
+          <button className="btn sm gh notif-enable" onClick={enableDesktop} title="קבלת התראות על הודעות ומשימות גם כשהחלון ברקע">
+            <span className="material-symbols-outlined" aria-hidden>notifications</span><span className="l">הפעלת התראות</span>
+          </button>
+        )}
         <div className="who">
           <div className="avatar" aria-hidden>{initials(me.name)}</div>
           <div className="who-info"><b>{me.name}</b><span>{isManager ? 'מנהל' : 'עובד'}</span></div>
