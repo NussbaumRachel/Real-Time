@@ -13,6 +13,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     const data = await res.json().catch(() => ({}));
     throw new ApiError(res.status, data.error ?? 'אירעה שגיאה. נסה שוב.', data);
   }
+  if (res.status === 204) return undefined as T;
   return res.json();
 }
 

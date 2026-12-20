@@ -1047,6 +1047,30 @@ export function createApp(cfg: AppConfig) {
     audit(me(res).id, 'employee', e.id, 'update', publicEmployee(e), { ...logged, passwordChanged: !!b.password });
     res.json(publicEmployee(db.get('SELECT * FROM employees WHERE id=?', [e.id])!));
   });
+  // מחיקה מותרת רק לעובד בלי היסטוריה (למשל נוסף בטעות). נתוני נוכחות ושכר לא נמחקים — לעובד עם היסטוריה משביתים.
+  const EMPLOYEE_HISTORY = [
+    'SELECT 1 x FROM shifts WHERE employee_id=?',
+    'SELECT 1 x FROM task_time_entries WHERE employee_id=?',
+    'SELECT 1 x FROM task_comments WHERE author_id=? OR to_id=?',
+    'SELECT 1 x FROM tasks WHERE created_by_id=?',
+    'SELECT 1 x FROM requests WHERE employee_id=? OR decided_by_id=?',
+    'SELECT 1 x FROM payroll_periods WHERE locked_by_id=?',
+    'SELECT 1 x FROM audit_log WHERE actor_id=?',
+  ];
+  api.delete('/employees/:id', manager, (req, res) => {
+    const e = db.get('SELECT * FROM employees WHERE id=?', [req.params.id]);
+    if (!e) throw new HttpError(404, 'העובד לא נמצא.');
+    if (e.id === me(res).id) throw new HttpError(400, 'אי אפשר למחוק את עצמך.');
+    if (EMPLOYEE_HISTORY.some(sql => db.get(`${sql} LIMIT 1`, Array(sql.split('?').length - 1).fill(e.id))))
+      throw new HttpError(409, 'לעובד יש היסטוריה במערכת (נוכחות, משימות או בקשות), ולכן אי אפשר למחוק אותו. אפשר להשבית אותו במקום.');
+    db.tx(() => {
+      // משימות שהוקצו לו חוזרות ללוח הפתוח
+      db.run(`UPDATE tasks SET assignee_id=NULL, claimed_at=NULL, status=CASE WHEN status='DONE' THEN status ELSE 'TODO' END WHERE assignee_id=?`, [e.id]);
+      db.run('DELETE FROM employees WHERE id=?', [e.id]);
+    });
+    audit(me(res).id, 'employee', e.id, 'delete', publicEmployee(e));
+    res.status(204).end();
+  });
 
   const settingsSchema = z
     .object({
