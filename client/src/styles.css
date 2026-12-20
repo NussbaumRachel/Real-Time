@@ -358,3 +358,40 @@ input.num{width:90px}
 .forecast .facts{margin:0;padding-inline-start:18px;font-size:14px;line-height:1.7}
 .forecast .warn{color:var(--o-d)}
 .d-block{display:block}
+
+/* ===== דף פרויקטים ===== */
+.proj{padding:0;overflow:hidden;transition:box-shadow var(--fast),border-color var(--fast)}
+.proj:hover{border-color:var(--a);box-shadow:var(--sh-lg)}
+.proj.inactive{opacity:.8}
+.proj>summary{list-style:none;padding:18px 24px;display:flex;flex-direction:column;gap:8px}
+.proj>summary::-webkit-details-marker{display:none}
+.proj[open]>summary{border-bottom:1px solid var(--b);background:var(--p2)}
+.proj-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.proj-name{font-size:18px;font-weight:700}
+.proj-chev{margin-inline-start:auto;color:var(--m);transition:transform var(--fast)}
+.proj[open] .proj-chev{transform:rotate(180deg)}
+.proj-meta{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--m)}
+.proj-prog{display:flex;align-items:center;gap:12px}
+.proj-prog .bar{flex:1;height:10px}
+.proj-prog b{font-size:14px;min-width:40px;text-align:end;font-variant-numeric:tabular-nums}
+.bar.late i{background:var(--r)}
+.proj-body{padding:20px 24px;display:flex;flex-direction:column;gap:20px}
+.proj-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.proj-stats>div{background:var(--p2);border:1px solid var(--b);border-radius:var(--rad);padding:10px;text-align:center}
+.proj-stats b{display:block;font-size:22px;line-height:30px;font-weight:700}
+.proj-stats small{color:var(--m);font-size:12px}
+.proj-body .forecast{margin-top:0}
+.proj-sec h4{font-size:15px;font-weight:600;margin-bottom:8px}
+.proj-list{margin:4px 0 0;padding-inline-start:20px;line-height:1.7}
+.proj-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:13px}
+.proj-spec{background:var(--p2);border:1px solid var(--b);border-radius:var(--rad);padding:12px 14px;max-height:280px;overflow:auto;font-size:14px;line-height:1.7}
+.proj-actions{display:flex;gap:10px;padding-top:4px}
+@media(max-width:560px){.proj-stats{grid-template-columns:repeat(2,1fr)}.proj>summary,.proj-body{padding-inline:16px}}
+.notif-enable{margin-top:auto;width:100%;justify-content:center;gap:8px}.notif-enable+.who{margin-top:12px}
+
+/* קבצים מצורפים */
+.files{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
+.files li{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.files .file-name{font-weight:500;word-break:break-all}
+.file-preview{flex-basis:100%;width:100%;height:360px;border:1px solid var(--line,#d0d5dd);border-radius:8px;background:#fff}
+.chat-form .btns{margin-top:0;justify-content:flex-start}

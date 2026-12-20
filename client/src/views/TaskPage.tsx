@@ -1,9 +1,10 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { api, uploadFile } from '../api';
 import { fmtHMS, fmtMin, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 import SubtaskProgress from './Progress';
+import { Attachment, FileList, MAX_FILE_MB, tooBig } from './Files';
 
 const COLS = [['TODO', 'לביצוע'], ['DOING', 'בתהליך'], ['DONE', 'הושלם']] as const;
 const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
@@ -11,6 +12,7 @@ const OPEN = '__open';
 
 export interface TaskComment {
   id: string; taskId: string; authorId: string; authorName: string; toId: string | null; toName: string | null; body: string; createdAt: string;
+  attachments: Attachment[];
 }
 
 /** שדה ההערכה הוא בשעות (למשל 1.5); בשרת נשמר בדקות */
@@ -98,14 +100,35 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
   useSocketEvent('task:question', addComment);
   useEffect(() => { bottom.current?.scrollIntoView?.({ block: 'nearest' }); }, [comments?.length]);
 
+  // קבצים שהועלו וממתינים לשליחה עם ההודעה
+  const [pending, setPending] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const onPick = async (e: ChangeEvent<HTMLInputElement>) => {
+    const picked = [...(e.target.files ?? [])];
+    e.target.value = '';
+    setUploading(true);
+    for (const file of picked) {
+      if (tooBig(file)) { notify(`${file.name}: הקובץ גדול מדי (עד ${MAX_FILE_MB}MB)`, true); continue; }
+      try { const a = await uploadFile<Attachment>(`/tasks/${taskId}/attachments`, file); setPending(p => [...p, a]); }
+      catch (err: any) { notify(`${file.name}: ${err.message}`, true); }
+    }
+    setUploading(false);
+  };
+  const dropPending = async (f: Attachment) => {
+    setPending(p => p.filter(x => x.id !== f.id));
+    try { await api(`/attachments/${f.id}`, { method: 'DELETE' }); } catch { /* קובץ יתום לא מזיק */ }
+  };
+
   const send = async (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim()) return;
+    if (!text.trim() && !pending.length) return;
     setSending(true);
     try {
-      const c = await api<TaskComment>(`/tasks/${taskId}/comments`, { body: { body: text, toId: toId || null } });
+      const c = await api<TaskComment>(`/tasks/${taskId}/comments`, { body: { body: text, toId: toId || null, attachmentIds: pending.map(f => f.id) } });
       addComment(c);
       setText('');
+      setPending([]);
       if (toId) notify(`השאלה נשלחה אל ${c.toName}`);
     } catch (err: any) { notify(err.message, true); reloadComments(); }
     finally { setSending(false); }
@@ -251,7 +274,8 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
                   {c.toId && <span className="tag">❓ שאלה אל {c.toId === me.id ? 'אליי' : c.toName}</span>}
                   <span className="muted">{stamp(c.createdAt)}</span>
                 </div>
-                <p>{c.body}</p>
+                {c.body && <p>{c.body}</p>}
+                <FileList files={c.attachments ?? []} />
               </div>
             ))}
             <div ref={bottom} />
@@ -263,9 +287,16 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
                 {colleagues?.map(c => <option key={c.id} value={c.id}>❓ שאלה אל {c.name}</option>)}
               </select>
             </label>
-            <textarea value={text} onChange={e => setText(e.target.value)} maxLength={2000} rows={3} required
+            <textarea value={text} onChange={e => setText(e.target.value)} maxLength={2000} rows={3} required={!pending.length}
               placeholder={toId ? 'מה תרצו לשאול?' : 'כתבו הערה על המשימה…'} aria-label="תוכן ההודעה" />
-            <button className="btn sm" disabled={sending || !text.trim()}>{sending ? 'שולח…' : toId ? 'שליחת שאלה' : 'שליחה'}</button>
+            <FileList files={pending} onRemove={dropPending} />
+            <input ref={fileInput} type="file" multiple onChange={onPick} hidden />
+            <div className="btns">
+              <button type="button" className="btn sm gh" onClick={() => fileInput.current?.click()} disabled={uploading || sending}>
+                {uploading ? 'מעלה…' : '📎 צירוף קובץ'}
+              </button>
+              <button className="btn sm" disabled={sending || uploading || (!text.trim() && !pending.length)}>{sending ? 'שולח…' : toId ? 'שליחת שאלה' : 'שליחה'}</button>
+            </div>
           </form>
         </section>
       </div>

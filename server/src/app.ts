@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import express, { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
 import jwt from 'jsonwebtoken';
@@ -18,6 +20,7 @@ import { dayInfo } from './services/calendar';
 import { Splitter, SplitError } from './services/aiSplit';
 import { StatusUpdater, StatusError } from './services/aiStatus';
 import { AssigneeSuggester, Candidate } from './services/aiAssign';
+import { cleanFileName, isInline, MAX_ATTACHMENT_BYTES, MAX_COMMENT_ATTACHMENTS, MAX_PROJECT_ATTACHMENTS, mimeFor, resolveUploadDir } from './services/attachments';
 import { taskTimeReport, TaskTimeRow } from './services/taskReport';
 import { calibrate, doneTasks, historyFor } from './services/taskHistory';
 import { DEFAULT_BUFFER_PCT, projectForecast } from './services/projectForecast';
@@ -31,6 +34,8 @@ export interface AppConfig {
   production?: boolean;
   loginRateLimit?: number;
   clientDir?: string;
+  /** תיקיית הקבצים המצורפים (בדיסק, ליד המסד). בלי תיקייה נוצרת תיקייה זמנית, למשל בבדיקות. */
+  uploadDir?: string;
   /** פירוק משימות בעזרת AI. בלי splitter (אין ANTHROPIC_API_KEY) הכפתור מחזיר הודעה שהשירות לא הוגדר. */
   splitter?: Splitter | null;
   /** עדכון סיכום מצב הפרויקט בעזרת AI אחרי שמשימה הושלמה. בלי מעדכן הסטטוס המחושב (אחוזים) ממשיך לעבוד. */
@@ -494,9 +499,17 @@ export function createApp(cfg: AppConfig) {
 
   // ---------- הערות ושאלות על משימה (צ'אט פנימי) ----------
   // הערה רגילה גלויה לכל מי שרואה את המשימה. הערה עם toId היא שאלה לעובד מסוים: הוא מקבל חלונית קופצת.
-  const commentOut = (c: Row) => ({
+  const attachmentOut = (a: Row) => ({ id: a.id, name: a.name, size: a.size, inline: isInline(a.name), createdAt: a.created_at });
+  const attachmentsOfComments = (ids: string[]) => {
+    const m = new Map<string, ReturnType<typeof attachmentOut>[]>();
+    if (!ids.length) return m;
+    for (const a of db.all(`SELECT * FROM attachments WHERE comment_id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at, rowid`, ids))
+      m.set(a.comment_id, [...(m.get(a.comment_id) ?? []), attachmentOut(a)]);
+    return m;
+  };
+  const commentOut = (c: Row, files: ReturnType<typeof attachmentOut>[] = []) => ({
     id: c.id, taskId: c.task_id, authorId: c.author_id, authorName: c.author_name, toId: c.to_id ?? null, toName: c.to_name ?? null,
-    body: c.body, createdAt: c.created_at,
+    body: c.body, createdAt: c.created_at, attachments: files,
   });
   const COMMENT_SELECT = `SELECT c.*, a.name author_name, r.name to_name FROM task_comments c
     JOIN employees a ON a.id=c.author_id LEFT JOIN employees r ON r.id=c.to_id`;
@@ -504,7 +517,92 @@ export function createApp(cfg: AppConfig) {
     res.json(db.all('SELECT id,name FROM employees WHERE active=1 ORDER BY name').filter(e => e.id !== me(res).id)));
   api.get('/tasks/:id/comments', (req, res) => {
     const t = visibleTask(String(req.params.id), res);
-    res.json(db.all(`${COMMENT_SELECT} WHERE c.task_id=? ORDER BY c.created_at, c.rowid`, [t.id]).map(commentOut));
+    const rows = db.all(`${COMMENT_SELECT} WHERE c.task_id=? ORDER BY c.created_at, c.rowid`, [t.id]);
+    const files = attachmentsOfComments(rows.map(r => r.id));
+    res.json(rows.map(r => commentOut(r, files.get(r.id))));
+  });
+
+  // ---------- קבצים מצורפים ----------
+  // הקובץ נשלח כגוף הבקשה (בלי multipart), והשם בכותרת X-File-Name מקודד ב-encodeURIComponent.
+  const uploadDir = resolveUploadDir(cfg.uploadDir);
+  const filePath = (id: string) => path.join(uploadDir, id);
+  const uploadLimiter = rateLimit({
+    windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
+    keyGenerator: (_req, res) => (res as Response).locals.user.id,
+    message: { error: 'יותר מדי קבצים בדקה האחרונה. נסו שוב בעוד רגע.' },
+  });
+  const rawFile = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES });
+  /** שומר את הקובץ שבגוף הבקשה בדיסק וברשומה חדשה */
+  const storeUpload = (req: Request, res: Response, owner: { projectId?: string; taskId?: string }) => {
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(400, 'לא נשלח קובץ, או שהקובץ ריק.');
+    let name: string;
+    try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? '')); } catch { name = ''; }
+    name = cleanFileName(name);
+    const id = newId();
+    fs.writeFileSync(filePath(id), req.body);
+    db.run('INSERT INTO attachments(id,project_id,task_id,name,size,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?)', [
+      id, owner.projectId ?? null, owner.taskId ?? null, name, req.body.length, me(res).id, new Date().toISOString(),
+    ]);
+    return db.get('SELECT * FROM attachments WHERE id=?', [id])!;
+  };
+  const removeFile = (id: string) => fs.rm(filePath(id), { force: true }, () => {});
+  /** פרויקט שהמשתמש רשאי לראות: מנהל רואה הכול, עובד רק פרויקטים פעילים */
+  const visibleProject = (id: string, res: Response) => {
+    const p = db.get('SELECT * FROM projects WHERE id=?', [id]);
+    if (!p || (!p.active && me(res).role !== 'MANAGER')) throw new HttpError(404, 'הפרויקט לא נמצא.');
+    return p;
+  };
+
+  api.get('/projects/:id/attachments', (req, res) => {
+    const p = visibleProject(String(req.params.id), res);
+    res.json(db.all('SELECT * FROM attachments WHERE project_id=? ORDER BY created_at, rowid', [p.id]).map(attachmentOut));
+  });
+  api.post('/projects/:id/attachments', manager, uploadLimiter, rawFile, (req, res) => {
+    const p = visibleProject(String(req.params.id), res);
+    if (db.get('SELECT COUNT(*) n FROM attachments WHERE project_id=?', [p.id])!.n >= MAX_PROJECT_ATTACHMENTS)
+      throw new HttpError(400, `אפשר לצרף עד ${MAX_PROJECT_ATTACHMENTS} קבצים לפרויקט.`);
+    const a = storeUpload(req, res, { projectId: p.id });
+    audit(me(res).id, 'project', p.id, 'attach', undefined, { name: a.name, size: a.size });
+    res.status(201).json(attachmentOut(a));
+  });
+  /** העלאת קובץ להודעה בשיחה על משימה. הקובץ "ממתין" עד ששולחים את ההודעה (attachmentIds). */
+  api.post('/tasks/:id/attachments', uploadLimiter, rawFile, (req, res) => {
+    const t = visibleTask(String(req.params.id), res);
+    if (db.get('SELECT COUNT(*) n FROM attachments WHERE task_id=? AND comment_id IS NULL AND uploaded_by=?', [t.id, me(res).id])!.n >= MAX_COMMENT_ATTACHMENTS)
+      throw new HttpError(400, `אפשר לצרף עד ${MAX_COMMENT_ATTACHMENTS} קבצים להודעה.`);
+    res.status(201).json(attachmentOut(storeUpload(req, res, { taskId: t.id })));
+  });
+  /** מחיקה: מנהל מוחק קובץ של פרויקט; מי שהעלה קובץ שעוד לא נשלח בהודעה יכול לבטל אותו */
+  api.delete('/attachments/:id', (req, res) => {
+    const a = db.get('SELECT * FROM attachments WHERE id=?', [String(req.params.id)]);
+    const u = me(res);
+    const ok = a && (a.project_id ? u.role === 'MANAGER' : a.uploaded_by === u.id && !a.comment_id);
+    if (!a || !ok) throw new HttpError(404, 'הקובץ לא נמצא.');
+    db.run('DELETE FROM attachments WHERE id=?', [a.id]);
+    removeFile(a.id);
+    if (a.project_id) audit(u.id, 'project', a.project_id, 'detach', { name: a.name, size: a.size });
+    res.json({ ok: true });
+  });
+  /**
+   * הצגה או הורדה. קבצי HTML של משתמשים רצים בארגז חול (CSP sandbox) בלי גישה לאתר ולעוגיות,
+   * כך שדמו שמועלה לא יכול לפעול בשם המשתמש שפותח אותו. ‎?download=1 מכריח הורדה.
+   */
+  api.get('/attachments/:id', (req, res) => {
+    const a = db.get('SELECT * FROM attachments WHERE id=?', [String(req.params.id)]);
+    if (!a) throw new HttpError(404, 'הקובץ לא נמצא.');
+    if (a.project_id) visibleProject(a.project_id, res);
+    else {
+      const t = db.get('SELECT * FROM tasks WHERE id=?', [a.task_id]);
+      if (!t || !canSeeTask(t, me(res)) || (!a.comment_id && a.uploaded_by !== me(res).id)) throw new HttpError(404, 'הקובץ לא נמצא.');
+    }
+    if (!fs.existsSync(filePath(a.id))) throw new HttpError(404, 'הקובץ לא נמצא בשרת.');
+    const asInline = isInline(a.name) && req.query.download !== '1';
+    res.setHeader('Content-Type', mimeFor(a.name));
+    res.setHeader('Content-Disposition', `${asInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(a.name)}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-modals allow-popups');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.sendFile(filePath(a.id), err => { if (err && !res.headersSent) res.status(404).json({ error: 'הקובץ לא נמצא בשרת.' }); });
   });
   const commentLimiter = rateLimit({
     windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false,
@@ -514,9 +612,14 @@ export function createApp(cfg: AppConfig) {
   api.post('/tasks/:id/comments', commentLimiter, (req, res) => {
     const t = visibleTask(String(req.params.id), res);
     const b = z.object({
-      body: z.string().trim().min(1, 'ההודעה ריקה').max(2000, 'ההודעה ארוכה מדי (עד 2000 תווים)'),
+      body: z.string().trim().max(2000, 'ההודעה ארוכה מדי (עד 2000 תווים)').default(''),
       toId: z.string().nullable().optional(),
+      attachmentIds: z.array(z.string()).max(MAX_COMMENT_ATTACHMENTS).default([]),
     }).parse(req.body);
+    if (!b.body && !b.attachmentIds.length) throw new HttpError(400, 'ההודעה ריקה');
+    // רק קבצים שהמשתמש עצמו העלה לשיחה הזו ועוד לא נשלחו
+    const files = [...new Set(b.attachmentIds)].map(aid => db.get('SELECT * FROM attachments WHERE id=? AND task_id=? AND uploaded_by=? AND comment_id IS NULL', [aid, t.id, me(res).id]));
+    if (files.some(f => !f)) throw new HttpError(400, 'אחד הקבצים לא נמצא. יש להעלות אותו שוב.');
     if (b.toId) {
       if (b.toId === me(res).id) throw new HttpError(400, 'אי אפשר לשלוח שאלה לעצמך.');
       if (!db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [b.toId])) throw new HttpError(400, 'העובד לא נמצא.');
@@ -525,11 +628,12 @@ export function createApp(cfg: AppConfig) {
     db.run('INSERT INTO task_comments(id,task_id,author_id,to_id,body,created_at) VALUES(?,?,?,?,?,?)', [
       id, t.id, me(res).id, b.toId ?? null, b.body, new Date().toISOString(),
     ]);
-    const out = commentOut(db.get(`${COMMENT_SELECT} WHERE c.id=?`, [id])!);
+    for (const f of files) db.run('UPDATE attachments SET comment_id=? WHERE id=?', [id, f!.id]);
+    const out = commentOut(db.get(`${COMMENT_SELECT} WHERE c.id=?`, [id])!, files.map(f => attachmentOut(f!)));
     // מעדכנים את מי שמעורב במשימה: האחראי, מי שהעלה אותה, מי שכבר השתתף בשיחה ומי ששאלו אותו
     const people = new Set<string>([t.assignee_id, t.created_by_id, b.toId, ...db.all('SELECT DISTINCT author_id a FROM task_comments WHERE task_id=?', [t.id]).map(r => r.a)]
       .filter((x): x is string => !!x && x !== me(res).id));
-    people.forEach(uid => cfg.io?.to(`user:${uid}`).emit('task:comment', out));
+    people.forEach(uid => cfg.io?.to(`user:${uid}`).emit('task:comment', { ...out, taskTitle: t.title }));
     if (b.toId) cfg.io?.to(`user:${b.toId}`).emit('task:question', { ...out, taskTitle: t.title });
     res.status(201).json(out);
   });
@@ -548,6 +652,7 @@ export function createApp(cfg: AppConfig) {
     ]);
     const out = taskFor(id, res);
     if (out.open) emitTask('task:open', out);
+    else if (assignee && assignee !== me(res).id) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
     res.status(201).json(out);
   });
   api.patch('/tasks/:id', (req, res) => {
@@ -574,6 +679,7 @@ export function createApp(cfg: AppConfig) {
     if (assignee !== t.assignee_id) {
       audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
       emitTask(assignee ? 'task:claimed' : 'task:open', out);
+      if (assignee && assignee !== me(res).id) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
     }
     if (b.status === 'DONE' && t.status !== 'DONE' && t.parent_id) notifyIfSubtasksDone(t.parent_id);
     res.json(out);
@@ -1211,6 +1317,7 @@ export function createApp(cfg: AppConfig) {
   }
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if ((err as { type?: string })?.type === 'entity.too.large') return void res.status(413).json({ error: `הקובץ גדול מדי (עד ${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB).` });
     if (err instanceof ZodError) return void res.status(400).json({ error: err.issues[0]?.message ?? 'קלט לא תקין', issues: err.issues });
     if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message, ...(err.extra ?? {}) });
     if (err instanceof ClockError || err instanceof TimerError || err instanceof SplitError) return void res.status(err.status).json({ error: err.message });

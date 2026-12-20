@@ -143,6 +143,13 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON task_comments(task_id, created_a
 CREATE TABLE IF NOT EXISTS projects(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+-- קבצים מצורפים: לפרויקט (project_id), או להודעה בשיחה על משימה (task_id + comment_id; עד ששולחים את ההודעה comment_id ריק).
+-- התוכן נשמר בדיסק בשם ה-id של הרשומה, כדי שקובץ המסד לא יתנפח.
+CREATE TABLE IF NOT EXISTS attachments(
+  id TEXT PRIMARY KEY, project_id TEXT, task_id TEXT, comment_id TEXT, name TEXT NOT NULL, size INTEGER NOT NULL,
+  uploaded_by TEXT NOT NULL REFERENCES employees(id), created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_att_project ON attachments(project_id);
+CREATE INDEX IF NOT EXISTS idx_att_comment ON attachments(comment_id);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, type TEXT NOT NULL, from_date TEXT NOT NULL, to_date TEXT NOT NULL,
   payload TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by_id TEXT, decided_at TEXT, created_at TEXT NOT NULL);

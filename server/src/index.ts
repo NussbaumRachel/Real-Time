@@ -42,7 +42,7 @@ async function main() {
   const mediaCfg = mediaConfigFromEnv(dataDir);
   const cfgRef: { io?: Server } = {};
   const media = createMediaRuntime(db, mediaCfg, { io: () => cfgRef.io });
-  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, uploadDir: path.join(dataDir, 'uploads'), statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
   const app = createApp(cfg);
   const server = http.createServer(app);

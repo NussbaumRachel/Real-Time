@@ -3,6 +3,7 @@ import { readFileText, SPEC_FILE_ACCEPT } from '../fileText';
 import { api } from '../api';
 import { fmtMin, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
+import { ProjectFiles } from './Files';
 import type { Me } from '../App';
 import ProjectVideos from './media/ProjectVideos';
 
@@ -10,6 +11,8 @@ import ProjectVideos from './media/ProjectVideos';
 const SPEC_MAX = 100_000;
 
 const HEALTH: Record<string, string> = { EMPTY: 'אין משימות', NOT_STARTED: 'טרם התחיל', IN_PROGRESS: 'בתהליך', OVERDUE: 'יש איחורים', DONE: 'הושלם' };
+
+const HEALTH_PILL: Record<string, string> = { EMPTY: 'pm', NOT_STARTED: 'pm', IN_PROGRESS: 'pb', OVERDUE: 'pr', DONE: 'pg' };
 
 type Editing = { id: string | null; name: string; spec: string; active: boolean; bufferPct: number; targetDate: string };
 
@@ -201,44 +204,77 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
 
       {projects?.length === 0 && !editing && <p className="muted mt">עדיין אין פרויקטים.{isM ? '' : ' מנהל יכול להוסיף.'}</p>}
       {projects?.map(p => (
-        <details key={p.id} className="card" onToggle={e => {
+        <details key={p.id} className={'card proj' + (p.active ? '' : ' inactive')} onToggle={e => {
           const open = (e.currentTarget as HTMLDetailsElement).open;
           setOpenIds(s => { const n = new Set(s); if (open) n.add(p.id); else n.delete(p.id); return n; });
         }}>
           <summary>
-            <b>{p.name}</b> {!p.active && <span className="tag">לא פעיל</span>}{' '}
-            <span className={'tag'}>{HEALTH[p.progress.health]}</span>{' '}
-            <span className="muted">· {p.progress.total ? `${p.progress.done} מתוך ${p.progress.total} משימות (${p.progress.percent}%)` : 'אין משימות'}</span>
-            {p.progress.total > 0 && <div className="bar mt-xs" role="progressbar" aria-valuenow={p.progress.percent} aria-valuemin={0} aria-valuemax={100} aria-label={`התקדמות ${p.name}`}><i style={{ width: `${p.progress.percent}%` }} /></div>}
-            {p.targetDate && <span className="muted"> · יעד {fmtDay(p.targetDate)}</span>}
+            <div className="proj-head">
+              <b className="proj-name">{p.name}</b>
+              {!p.active && <span className="pill pm">לא פעיל</span>}
+              <span className={'pill ' + (HEALTH_PILL[p.progress.health] ?? 'pm')}>{HEALTH[p.progress.health]}</span>
+              <span className="material-symbols-outlined proj-chev" aria-hidden="true">expand_more</span>
+            </div>
+            <div className="proj-meta">
+              <span>{p.progress.total ? `${p.progress.done} מתוך ${p.progress.total} משימות` : 'אין משימות'}</span>
+              {p.targetDate && <span>🎯 יעד: {fmtDay(p.targetDate)}</span>}
+            </div>
+            {p.progress.total > 0 && (
+              <div className="proj-prog">
+                <div className={'bar' + (p.progress.overdue ? ' late' : '')} role="progressbar" aria-valuenow={p.progress.percent} aria-valuemin={0} aria-valuemax={100} aria-label={`התקדמות ${p.name}`}>
+                  <i style={{ width: `${p.progress.percent}%` }} />
+                </div>
+                <b>{p.progress.percent}%</b>
+              </div>
+            )}
           </summary>
-          {openIds.has(p.id) && <ForecastPanel projectId={p.id} version={`${p.updatedAt}|${stamp}`} />}
-          <h4 className="mt-s">מצב הפרויקט</h4>
-          <p className="muted">
-            {p.progress.total > 0 && `${p.progress.todo} לביצוע · ${p.progress.doing} בתהליך · ${p.progress.done} הושלמו${p.progress.overdue ? ` · ${p.progress.overdue} באיחור` : ''}`}
-          </p>
-          {p.aiStatus.summary
-            ? <p className="pre">{p.aiStatus.summary}</p>
-            : <p className="muted">{p.aiStatus.enabled ? 'הסיכום יופיע אחרי שמשימה בפרויקט תושלם.' : 'סיכום אוטומטי בעזרת AI לא הוגדר בשרת.'}</p>}
-          {p.aiStatus.remaining.length > 0 && (
-            <>
-              <b>מה נשאר:</b>
-              <ul>{p.aiStatus.remaining.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>
-            </>
-          )}
-          <p className="muted">
-            {p.aiStatus.updating ? '⏳ מעדכן את הסיכום…' : p.aiStatus.updatedAt && `הסיכום עודכן ${new Date(p.aiStatus.updatedAt).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' })}`}
-            {p.aiStatus.error && <span className="dn" role="alert"> · העדכון האחרון נכשל: {p.aiStatus.error}</span>}
-            {isM && p.aiStatus.enabled && !p.aiStatus.updating && <> <button className="btn sm gh" onClick={() => refreshStatus(p.id)}>🔄 עדכן עכשיו</button></>}
-          </p>
-          <h4>אפיון <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווים` : 'אין אפיון'}</span></h4>
-          <p className="pre mt-s mb-s">{p.spec || <span className="muted">לא נכתב אפיון.</span>}</p>
-          {openIds.has(p.id) && <ProjectVideos project={p} />}
-          {isM && (
-            <button className="btn sm gh" onClick={() => setEditing({ id: p.id, name: p.name, spec: p.spec, active: p.active, bufferPct: p.bufferPct ?? 15, targetDate: p.targetDate ?? '' })}>
-              ✏️ עריכה
-            </button>
-          )}
+
+          <div className="proj-body">
+            {p.progress.total > 0 && (
+              <div className="proj-stats">
+                <div><b>{p.progress.todo}</b><small>לביצוע</small></div>
+                <div><b>{p.progress.doing}</b><small>בתהליך</small></div>
+                <div><b className="up">{p.progress.done}</b><small>הושלמו</small></div>
+                <div><b className={p.progress.overdue ? 'dn' : ''}>{p.progress.overdue}</b><small>באיחור</small></div>
+              </div>
+            )}
+
+            {openIds.has(p.id) && <ForecastPanel projectId={p.id} version={`${p.updatedAt}|${stamp}`} />}
+
+            <section className="proj-sec">
+              <h4>🤖 סיכום מצב</h4>
+              {p.aiStatus.summary
+                ? <p className="pre">{p.aiStatus.summary}</p>
+                : <p className="muted">{p.aiStatus.enabled ? 'הסיכום יופיע אחרי שמשימה בפרויקט תושלם.' : 'סיכום אוטומטי בעזרת AI לא הוגדר בשרת.'}</p>}
+              {p.aiStatus.remaining.length > 0 && (
+                <>
+                  <b>מה נשאר:</b>
+                  <ul className="proj-list">{p.aiStatus.remaining.map((r: string, i: number) => <li key={i}>{r}</li>)}</ul>
+                </>
+              )}
+              <p className="muted proj-foot">
+                {p.aiStatus.updating ? '⏳ מעדכן את הסיכום…' : p.aiStatus.updatedAt && `הסיכום עודכן ${new Date(p.aiStatus.updatedAt).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' })}`}
+                {p.aiStatus.error && <span className="dn" role="alert"> · העדכון האחרון נכשל: {p.aiStatus.error}</span>}
+                {isM && p.aiStatus.enabled && !p.aiStatus.updating && <button className="btn sm gh" onClick={() => refreshStatus(p.id)}>🔄 עדכן עכשיו</button>}
+              </p>
+            </section>
+
+            <section className="proj-sec">
+              <h4>📄 אפיון <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווים` : 'אין אפיון'}</span></h4>
+              <div className="proj-spec pre">{p.spec || <span className="muted">לא נכתב אפיון.</span>}</div>
+            </section>
+
+            {openIds.has(p.id) && <ProjectFiles projectId={p.id} canEdit={isM} />}
+            {openIds.has(p.id) && <ProjectVideos project={p} />}
+
+            {isM && (
+              <div className="proj-actions">
+                <button className="btn sm gh" onClick={() => setEditing({ id: p.id, name: p.name, spec: p.spec, active: p.active, bufferPct: p.bufferPct ?? 15, targetDate: p.targetDate ?? '' })}>
+                  ✏️ עריכה
+                </button>
+              </div>
+            )}
+          </div>
         </details>
       ))}
     </>
