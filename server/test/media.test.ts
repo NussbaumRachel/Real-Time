@@ -459,3 +459,20 @@ describe.skipIf(!hasFfmpeg)('עיבוד אמיתי עם ffmpeg', () => {
     await c.media.jobs.idle();
   }, 60_000);
 });
+
+describe('מחיקת עובד מול נתוני הספרייה', () => {
+  it('עובד עם פעילות בספרייה לא נמחק; אחראי בלבד נמחק והסרטון נשאר בלי אחראי', async () => {
+    const ctx = await setup();
+    const v = await newVideo(ctx, ctx.M, { responsibleId: ctx.emp2Id });
+    expect(v.status).toBe(201);
+    const videoId = v.body.videoId as string;
+    await ctx.E2.post(`/api/media/videos/${videoId}/comments`).send({ body: 'הערה' }).expect(201);
+    // גם בלי שורות ב-audit_log, הערה בספרייה נחשבת היסטוריה
+    ctx.db.run('DELETE FROM audit_log WHERE actor_id=?', [ctx.emp2Id]);
+    await ctx.M.delete(`/api/employees/${ctx.emp2Id}`).expect(409);
+    ctx.db.run('DELETE FROM media_comments WHERE author_id=?', [ctx.emp2Id]);
+    await ctx.M.delete(`/api/employees/${ctx.emp2Id}`).expect(204);
+    expect(ctx.db.get('SELECT responsible_id FROM media_videos WHERE id=?', [videoId])!.responsible_id).toBeNull();
+    await ctx.M.get(`/api/media/videos/${videoId}`).expect(200);
+  });
+});

@@ -1056,6 +1056,15 @@ export function createApp(cfg: AppConfig) {
     'SELECT 1 x FROM requests WHERE employee_id=? OR decided_by_id=?',
     'SELECT 1 x FROM payroll_periods WHERE locked_by_id=?',
     'SELECT 1 x FROM audit_log WHERE actor_id=?',
+    // ספריית סרטונים: מי שהעלה, כתב, אישר או יצר משהו בספרייה נחשב בעל היסטוריה
+    'SELECT 1 x FROM media_videos WHERE created_by_id=? OR deleted_by_id=?',
+    'SELECT 1 x FROM media_versions WHERE uploaded_by_id=?',
+    'SELECT 1 x FROM media_comments WHERE author_id=? OR resolved_by_id=?',
+    'SELECT 1 x FROM media_approvals WHERE actor_id=?',
+    'SELECT 1 x FROM media_assets WHERE uploaded_by_id=?',
+    'SELECT 1 x FROM media_prompts WHERE created_by_id=?',
+    'SELECT 1 x FROM media_prompt_versions WHERE author_id=?',
+    'SELECT 1 x FROM media_share_links WHERE created_by_id=? OR revoked_by_id=?',
   ];
   api.delete('/employees/:id', manager, (req, res) => {
     const e = db.get('SELECT * FROM employees WHERE id=?', [req.params.id]);
@@ -1066,6 +1075,9 @@ export function createApp(cfg: AppConfig) {
     db.tx(() => {
       // משימות שהוקצו לו חוזרות ללוח הפתוח
       db.run(`UPDATE tasks SET assignee_id=NULL, claimed_at=NULL, status=CASE WHEN status='DONE' THEN status ELSE 'TODO' END WHERE assignee_id=?`, [e.id]);
+      // סרטונים שהוא היה אחראי עליהם נשארים בלי אחראי; העלאות פתוחות שלו מבוטלות
+      db.run('UPDATE media_videos SET responsible_id=NULL WHERE responsible_id=?', [e.id]);
+      db.run(`UPDATE media_uploads SET state='CANCELLED' WHERE user_id=? AND state='OPEN'`, [e.id]);
       db.run('DELETE FROM employees WHERE id=?', [e.id]);
     });
     audit(me(res).id, 'employee', e.id, 'delete', publicEmployee(e));
