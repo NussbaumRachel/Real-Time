@@ -3,7 +3,7 @@ import { api } from './api';
 import { closeSocket, useSocketEvent } from './util';
 import { ToastProvider, useToast } from './toast';
 import { Logo } from './Logo';
-import { desktopPermission, requestDesktopPermission, showDesktopNotification } from './desktopNotify';
+import { desktopPermission, desktopWanted, requestDesktopPermission, setDesktopUser, setDesktopWanted, showDesktopNotification } from './desktopNotify';
 import Clock from './views/Clock';
 import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
@@ -151,8 +151,25 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [questions, setQuestions] = useState<(TaskComment & { taskTitle: string })[]>([]);
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const clearFocus = useCallback(() => setFocusTaskId(null), []);
+  setDesktopUser(me.id); // לפני קריאת ההעדפה: היא נשמרת לכל משתמש בנפרד
   const [notifPerm, setNotifPerm] = useState(desktopPermission());
-  const enableDesktop = async () => setNotifPerm(await requestDesktopPermission());
+  const [notifWanted, setNotifWanted] = useState(desktopWanted());
+  const notifOn = notifPerm === 'granted' && notifWanted;
+  /** הפעלה והשבתה של התראות שולחן העבודה. הפעלה ראשונה מבקשת אישור מהדפדפן */
+  const toggleDesktop = async () => {
+    if (notifPerm === 'granted') { setDesktopWanted(!notifWanted); setNotifWanted(!notifWanted); return; }
+    const perm = await requestDesktopPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') { setDesktopWanted(true); setNotifWanted(true); }
+  };
+  const notifUi = ({
+    granted: notifWanted
+      ? { icon: 'notifications_active', label: 'התראות פעילות', title: 'התראות שולחן העבודה פעילות. לחיצה תכבה אותן' }
+      : { icon: 'notifications_off', label: 'התראות כבויות', title: 'התראות שולחן העבודה כבויות. לחיצה תפעיל אותן' },
+    default: { icon: 'notifications', label: 'הפעלת התראות', title: 'קבלת התראות על הודעות ומשימות גם כשהחלון ברקע' },
+    denied: { icon: 'notifications_off', label: 'התראות חסומות', title: 'הדפדפן חוסם התראות לאתר הזה. כדי להפעיל: לחצו על סמל המנעול ליד כתובת האתר ואפשרו התראות' },
+    unsupported: { icon: 'notifications_off', label: 'לא נתמך', title: 'הדפדפן הזה לא תומך בהתראות שולחן עבודה' },
+  } as const)[notifPerm];
   /** פותח את המערכת בלשונית הנכונה (ובמשימה הנכונה): קורה בלחיצה על התראת שולחן עבודה */
   const openTarget = useCallback((target: { tab: string; taskId?: string }) => {
     setTab(target.tab);
@@ -210,11 +227,16 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             </button>
           ))}
         </nav>
-        {notifPerm === 'default' && (
-          <button className="btn sm gh notif-enable" onClick={enableDesktop} title="קבלת התראות על הודעות ומשימות גם כשהחלון ברקע">
-            <span className="material-symbols-outlined" aria-hidden>notifications</span><span className="l">הפעלת התראות</span>
-          </button>
-        )}
+        <button
+          className={'btn sm gh notif-enable' + (notifOn ? ' on' : '')}
+          onClick={toggleDesktop}
+          disabled={notifPerm === 'denied' || notifPerm === 'unsupported'}
+          title={notifUi.title}
+          aria-label={notifUi.title}
+          aria-pressed={notifPerm === 'granted' ? notifWanted : undefined}
+        >
+          <span className="material-symbols-outlined" aria-hidden>{notifUi.icon}</span><span className="l">{notifUi.label}</span>
+        </button>
         <div className="who">
           <div className="avatar" aria-hidden>{initials(me.name)}</div>
           <div className="who-info"><b>{me.name}</b><span>{isManager ? 'מנהל' : 'עובד'}</span></div>

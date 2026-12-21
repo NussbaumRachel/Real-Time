@@ -395,3 +395,4 @@ input.num{width:90px}
 .files .file-name{font-weight:500;word-break:break-all}
 .file-preview{flex-basis:100%;width:100%;height:360px;border:1px solid var(--line,#d0d5dd);border-radius:8px;background:#fff}
 .chat-form .btns{margin-top:0;justify-content:flex-start}
+.notif-enable.on{color:var(--a);border-color:var(--a)}.notif-enable:disabled{opacity:.6;cursor:not-allowed}
