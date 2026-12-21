@@ -21,10 +21,11 @@ export async function requestDesktopPermission(): Promise<NotificationPermission
 }
 
 /** מציג התראה. tag מונע כפילויות: התראה חדשה עם אותו tag מחליפה את הקודמת */
-export function showDesktopNotification(title: string, opts: { body?: string; tag?: string; onClick?: () => void } = {}) {
+export function showDesktopNotification(title: string, opts: { body?: string; tag?: string; renotify?: boolean; onClick?: () => void } = {}) {
   if (desktopPermission() !== 'granted' || !desktopWanted()) return;
   try {
-    const n = new Notification(title, { body: opts.body, tag: opts.tag, lang: 'he', dir: 'rtl', icon: '/favicon.ico' });
+    // renotify: התראה חדשה עם אותו tag (למשל הודעה נוספת באותה שיחה) מקפיצה שוב במקום להחליף בשקט
+    const n = new Notification(title, { body: opts.body, tag: opts.tag, lang: 'he', dir: 'rtl', icon: '/favicon.ico', ...(opts.renotify && opts.tag ? { renotify: true } : {}) } as NotificationOptions);
     n.onclick = () => {
       window.focus();
       opts.onClick?.();

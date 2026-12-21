@@ -1,4 +1,4 @@
-import { ComponentType, FormEvent, useCallback, useEffect, useState } from 'react';
+import { ComponentType, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { closeSocket, useSocketEvent } from './util';
 import { ToastProvider, useToast } from './toast';
@@ -16,6 +16,8 @@ import AttendanceLog from './views/AttendanceLog';
 import Payroll from './views/Payroll';
 import Admin from './views/Admin';
 import Library from './views/media/Library';
+import Chat from './views/Chat';
+import { isViewingChat, type ChatMessage } from './chatState';
 import SharePage from './views/media/SharePage';
 import AnalogClock from './views/AnalogClock';
 import { Modal } from './views/TaskTimers';
@@ -27,6 +29,7 @@ const TABS = [
   { id: 'clock', label: 'שעון', icon: 'schedule', all: true },
   { id: 'me', label: 'הדשבורד שלי', icon: 'summarize', all: true },
   { id: 'tasks', label: 'משימות', icon: 'task_alt', all: true },
+  { id: 'chat', label: "צ'אט", icon: 'forum', all: true },
   { id: 'projects', label: 'פרויקטים', icon: 'folder_open', all: true },
   { id: 'reports', label: 'דוחות', icon: 'bar_chart', all: true },
   { id: 'task-time', label: 'זמן משימות', icon: 'timer', all: true },
@@ -139,6 +142,8 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const canVideos = !!me.videoPerms?.includes('videos:view');
   const tabs = TABS.filter(t => (t.all || isManager) && (t.id !== 'videos' || canVideos));
   const [tab, setTab] = useState<string>(() => (canVideos && location.hash.startsWith('#/videos') ? 'videos' : 'clock'));
+  const tabRef = useRef(tab); // הלשונית הנוכחית, לקריאה מתוך מאזיני socket בלי להירשם מחדש
+  tabRef.current = tab;
   // פתיחת סרטון מכל מקום במערכת (למשל מתוך פרויקט) עוברת ללשונית הספרייה
   useEffect(() => {
     const go = () => setTab('videos');
@@ -170,10 +175,13 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
     denied: { icon: 'notifications_off', label: 'התראות חסומות', title: 'הדפדפן חוסם התראות לאתר הזה. כדי להפעיל: לחצו על סמל המנעול ליד כתובת האתר ואפשרו התראות' },
     unsupported: { icon: 'notifications_off', label: 'לא נתמך', title: 'הדפדפן הזה לא תומך בהתראות שולחן עבודה' },
   } as const)[notifPerm];
-  /** פותח את המערכת בלשונית הנכונה (ובמשימה הנכונה): קורה בלחיצה על התראת שולחן עבודה */
-  const openTarget = useCallback((target: { tab: string; taskId?: string }) => {
+  /** פותח את המערכת בלשונית הנכונה (ובמשימה או בשיחה הנכונה): קורה בלחיצה על התראת שולחן עבודה */
+  const [focusChatId, setFocusChatId] = useState<string | null>(null);
+  const clearChatFocus = useCallback(() => setFocusChatId(null), []);
+  const openTarget = useCallback((target: { tab: string; taskId?: string; chatId?: string }) => {
     setTab(target.tab);
     setFocusTaskId(target.taskId ?? null);
+    setFocusChatId(target.chatId ?? null);
   }, []);
   /** הודעה בתוך האפליקציה + התראת שולחן עבודה שנפתחת בלחיצה */
   const alertUser = useCallback((title: string, o: { body?: string; err?: boolean; tag?: string; target?: { tab: string; taskId?: string } } = {}) => {
@@ -209,6 +217,27 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
     catch (e: any) { notify(e.message, true); }
     bump();
   };
+  // ----- צ'אט: מונה הודעות שלא נקראו (בתפריט ובכותרת הלשונית בכרום) והתראה על הודעה חדשה -----
+  const [chatUnread, setChatUnread] = useState(0);
+  const loadUnread = useCallback(() => { api<{ total: number }>('/chat/unread').then(r => setChatUnread(r.total)).catch(() => {}); }, []);
+  useEffect(loadUnread, [loadUnread]);
+  useSocketEvent('chat:read', loadUnread);
+  useSocketEvent('chat:message', useCallback((m: ChatMessage) => {
+    loadUnread();
+    // לא מתריעים על הודעה שלי, על הודעת מערכת, או על שיחה שהמשתמש מסתכל עליה עכשיו
+    if (m.authorId === me.id || m.kind !== 'TEXT' || (tabRef.current === 'chat' && isViewingChat(m.conversationId))) return;
+    const title = m.conversationKind === 'GROUP' ? `${m.authorName} בקבוצה "${m.conversationName}"` : `הודעה חדשה מ${m.authorName}`;
+    const body = m.body || (m.attachments.length ? `📎 ${m.attachments.map(a => a.name).join(', ')}` : '');
+    const open = () => openTarget({ tab: 'chat', chatId: m.conversationId });
+    showDesktopNotification(title, { body, tag: `chat:${m.conversationId}`, renotify: true, onClick: open });
+    if (tabRef.current !== 'chat') notify(`💬 ${title}${body ? `: ${body.slice(0, 80)}` : ''}`);
+  }, [me.id, loadUnread, notify, openTarget]));
+  useEffect(() => {
+    const base = 'שעון נוכחות';
+    document.title = chatUnread ? `(${chatUnread}) ${base}` : base;
+    return () => { document.title = base; };
+  }, [chatUnread]);
+
   useSocketEvent('video:mention', useCallback((p: any) => { notify(`🎬 ${p.authorName} הזכיר/ה אותך בסרטון "${p.videoTitle}"`); }, [notify]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { alertUser(p.message, { err: true, tag: 'shift:autoclosed', target: { tab: 'requests' } }); bump(); }, [alertUser, bump]));
 
@@ -224,6 +253,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           {tabs.map(t => (
             <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined} title={t.label}>
               <span className="material-symbols-outlined" aria-hidden>{t.icon}</span><span className="l">{t.label}</span>
+              {t.id === 'chat' && chatUnread > 0 && <span className="badge" aria-label={`${chatUnread} הודעות שלא נקראו`}>{chatUnread > 99 ? '99+' : chatUnread}</span>}
             </button>
           ))}
         </nav>
@@ -245,7 +275,11 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           </button>
         </div>
       </aside>
-      <main><View me={me} stamp={stamp} focusTaskId={focusTaskId} onFocusHandled={clearFocus} /></main>
+      <main className={tab === 'chat' ? 'main-chat' : undefined}>
+        {tab === 'chat'
+          ? <Chat me={me} focusChatId={focusChatId} onFocusHandled={clearChatFocus} />
+          : <View me={me} stamp={stamp} focusTaskId={focusTaskId} onFocusHandled={clearFocus} />}
+      </main>
       {allDone && !question && (
         <Modal title="כל תתי־המשימות הושלמו 🎉" onClose={() => setAllDone(null)}>
           <p>כל {allDone.total} תתי־המשימות של <b>"{allDone.title}"</b> הושלמו. לסמן גם אותה כהושלמה?</p>

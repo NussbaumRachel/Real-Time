@@ -114,6 +114,11 @@ function migrate(db: DB) {
   const pcols = new Set(db.all('PRAGMA table_info(projects)').map(c => c.name));
   if (!pcols.has('buffer_pct')) db.run('ALTER TABLE projects ADD COLUMN buffer_pct INTEGER NOT NULL DEFAULT 15');
   if (!pcols.has('target_date')) db.run('ALTER TABLE projects ADD COLUMN target_date TEXT');
+  // צ'אט: קובץ מצורף יכול להיות שייך לשיחת צ'אט (chat_id) ולהודעה בה (chat_message_id; ריק עד שההודעה נשלחת)
+  const acols = new Set(db.all('PRAGMA table_info(attachments)').map(c => c.name));
+  if (!acols.has('chat_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_id TEXT');
+  if (!acols.has('chat_message_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_message_id TEXT');
+  db.run('CREATE INDEX IF NOT EXISTS idx_att_chat_msg ON attachments(chat_message_id)');
   // ספריית סרטונים: טבלאות media_* חדשות ועמודת הרשאות וידאו לעובדים
   migrateMedia(db, newId);
 }
@@ -150,6 +155,20 @@ CREATE TABLE IF NOT EXISTS attachments(
   uploaded_by TEXT NOT NULL REFERENCES employees(id), created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_att_project ON attachments(project_id);
 CREATE INDEX IF NOT EXISTS idx_att_comment ON attachments(comment_id);
+-- צ'אט: שיחה אישית (DM, עם dm_key ייחודי לזוג העובדים) או קבוצה עם שם. רק חברי השיחה רואים אותה.
+CREATE TABLE IF NOT EXISTS chat_conversations(
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT, dm_key TEXT UNIQUE, created_by TEXT NOT NULL REFERENCES employees(id),
+  created_at TEXT NOT NULL, last_message_at TEXT);
+-- last_read_at: עד מתי העובד קרא את השיחה (לספירת הודעות שלא נקראו)
+CREATE TABLE IF NOT EXISTS chat_members(
+  conversation_id TEXT NOT NULL REFERENCES chat_conversations(id), employee_id TEXT NOT NULL REFERENCES employees(id),
+  joined_at TEXT NOT NULL, last_read_at TEXT, PRIMARY KEY(conversation_id, employee_id));
+CREATE INDEX IF NOT EXISTS idx_chat_members_emp ON chat_members(employee_id);
+-- kind: TEXT הודעה רגילה, SYSTEM הודעת מערכת בקבוצה (למשל "נוסף לקבוצה")
+CREATE TABLE IF NOT EXISTS chat_messages(
+  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES chat_conversations(id), author_id TEXT NOT NULL REFERENCES employees(id),
+  kind TEXT NOT NULL DEFAULT 'TEXT', body TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_chat_msgs ON chat_messages(conversation_id, created_at);
 CREATE TABLE IF NOT EXISTS requests(
   id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, type TEXT NOT NULL, from_date TEXT NOT NULL, to_date TEXT NOT NULL,
   payload TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by_id TEXT, decided_at TEXT, created_at TEXT NOT NULL);

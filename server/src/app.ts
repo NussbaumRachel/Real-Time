@@ -13,6 +13,7 @@ import { HttpError } from './errors';
 import type { MediaRuntime } from './media/runtime';
 import { createMediaRouter, videoPermsForMe } from './media/routes';
 import { createShareRouter } from './media/share';
+import { createChatRouter, isChatMember } from './chat';
 import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf } from './services/clock';
 import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
@@ -567,15 +568,15 @@ export function createApp(cfg: AppConfig) {
   });
   const rawFile = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES });
   /** שומר את הקובץ שבגוף הבקשה בדיסק וברשומה חדשה */
-  const storeUpload = (req: Request, res: Response, owner: { projectId?: string; taskId?: string }) => {
+  const storeUpload = (req: Request, res: Response, owner: { projectId?: string; taskId?: string; chatId?: string }) => {
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(400, 'לא נשלח קובץ, או שהקובץ ריק.');
     let name: string;
     try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? '')); } catch { name = ''; }
     name = cleanFileName(name);
     const id = newId();
     fs.writeFileSync(filePath(id), req.body);
-    db.run('INSERT INTO attachments(id,project_id,task_id,name,size,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?)', [
-      id, owner.projectId ?? null, owner.taskId ?? null, name, req.body.length, me(res).id, new Date().toISOString(),
+    db.run('INSERT INTO attachments(id,project_id,task_id,chat_id,name,size,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)', [
+      id, owner.projectId ?? null, owner.taskId ?? null, owner.chatId ?? null, name, req.body.length, me(res).id, new Date().toISOString(),
     ]);
     return db.get('SELECT * FROM attachments WHERE id=?', [id])!;
   };
@@ -610,7 +611,7 @@ export function createApp(cfg: AppConfig) {
   api.delete('/attachments/:id', (req, res) => {
     const a = db.get('SELECT * FROM attachments WHERE id=?', [String(req.params.id)]);
     const u = me(res);
-    const ok = a && (a.project_id ? u.role === 'MANAGER' : a.uploaded_by === u.id && !a.comment_id);
+    const ok = a && (a.project_id ? u.role === 'MANAGER' : a.uploaded_by === u.id && !a.comment_id && !a.chat_message_id);
     if (!a || !ok) throw new HttpError(404, 'הקובץ לא נמצא.');
     db.run('DELETE FROM attachments WHERE id=?', [a.id]);
     removeFile(a.id);
@@ -625,7 +626,10 @@ export function createApp(cfg: AppConfig) {
     const a = db.get('SELECT * FROM attachments WHERE id=?', [String(req.params.id)]);
     if (!a) throw new HttpError(404, 'הקובץ לא נמצא.');
     if (a.project_id) visibleProject(a.project_id, res);
-    else {
+    else if (a.chat_id) {
+      // קובץ בצ'אט: רק חברי השיחה; קובץ שעוד לא נשלח — רק מי שהעלה אותו
+      if (!isChatMember(db, a.chat_id, me(res).id) || (!a.chat_message_id && a.uploaded_by !== me(res).id)) throw new HttpError(404, 'הקובץ לא נמצא.');
+    } else {
       const t = db.get('SELECT * FROM tasks WHERE id=?', [a.task_id]);
       if (!t || !canSeeTask(t, me(res)) || (!a.comment_id && a.uploaded_by !== me(res).id)) throw new HttpError(404, 'הקובץ לא נמצא.');
     }
@@ -643,6 +647,15 @@ export function createApp(cfg: AppConfig) {
     keyGenerator: (_req, res) => (res as Response).locals.user.id,
     message: { error: 'יותר מדי הודעות בדקה האחרונה. נסו שוב בעוד רגע.' },
   });
+  // ---------- צ'אט כללי (שיחות אישיות וקבוצות) ----------
+  api.use('/chat', createChatRouter({
+    db, io: () => cfg.io, me, storeUpload, attachmentOut, uploadLimiter, rawFile,
+    messageLimiter: rateLimit({
+      windowMs: 60_000, limit: 120, standardHeaders: true, legacyHeaders: false,
+      keyGenerator: (_req, res) => (res as Response).locals.user.id,
+      message: { error: 'יותר מדי הודעות בדקה האחרונה. נסו שוב בעוד רגע.' },
+    }),
+  }));
   api.post('/tasks/:id/comments', commentLimiter, (req, res) => {
     const t = visibleTask(String(req.params.id), res);
     const b = z.object({
@@ -1303,6 +1316,8 @@ export function createApp(cfg: AppConfig) {
     'SELECT 1 x FROM shifts WHERE employee_id=?',
     'SELECT 1 x FROM task_time_entries WHERE employee_id=?',
     'SELECT 1 x FROM task_comments WHERE author_id=? OR to_id=?',
+    'SELECT 1 x FROM chat_messages WHERE author_id=?',
+    'SELECT 1 x FROM chat_conversations WHERE created_by=?',
     'SELECT 1 x FROM tasks WHERE created_by_id=?',
     'SELECT 1 x FROM requests WHERE employee_id=? OR decided_by_id=?',
     'SELECT 1 x FROM payroll_periods WHERE locked_by_id=?',
@@ -1329,6 +1344,8 @@ export function createApp(cfg: AppConfig) {
       // סרטונים שהוא היה אחראי עליהם נשארים בלי אחראי; העלאות פתוחות שלו מבוטלות
       db.run('UPDATE media_videos SET responsible_id=NULL WHERE responsible_id=?', [e.id]);
       db.run(`UPDATE media_uploads SET state='CANCELLED' WHERE user_id=? AND state='OPEN'`, [e.id]);
+      // חברות בשיחות צ'אט שלא כתב בהן (לפי הבדיקה למעלה אין לו הודעות)
+      db.run('DELETE FROM chat_members WHERE employee_id=?', [e.id]);
       db.run('DELETE FROM employees WHERE id=?', [e.id]);
     });
     audit(me(res).id, 'employee', e.id, 'delete', publicEmployee(e));
