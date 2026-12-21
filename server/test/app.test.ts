@@ -97,6 +97,45 @@ describe('שעון נוכחות ומכונת מצבים', () => {
     expect((await a.post('/api/clock/resume').expect(200)).body.state).toBe('WORKING');
     expect((await a.post('/api/clock/out').expect(200)).body.state).toBe('OFF');
   });
+  it('כניסה ראשונה ביום עם שעת כניסה ידנית', async () => {
+    const { login, db, empId } = await setup();
+    const a = await login('e@test.com');
+    await a.post('/api/clock/in').send({ startTime: '25:00' }).expect(400);
+    const future = new Date(Date.now() + 3600_000);
+    const hm = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(future);
+    if (localDay(future) === localDay(new Date())) await a.post('/api/clock/in').send({ startTime: hm }).expect(400);
+    const past = new Date(Date.now() - 60_000);
+    const pastHm = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(past);
+    if (localDay(past) === localDay(new Date())) {
+      await a.post('/api/clock/in').send({ startTime: pastHm }).expect(200);
+      const sh = db.get('SELECT * FROM shifts WHERE employee_id=?', [empId])!;
+      expect(Date.parse(sh.start_at)).toBeLessThanOrEqual(Date.now());
+      expect(db.get(`SELECT 1 x FROM audit_log WHERE entity_id=? AND action='manual-start'`, [sh.id])).toBeTruthy();
+      // הפעלה שנייה באותו יום: אין עדכון ידני
+      await a.post('/api/clock/out').expect(200);
+      await a.post('/api/clock/in').send({ startTime: pastHm }).expect(409);
+    }
+  });
+  it('חזרה מהפסקה עם שעה ידנית', async () => {
+    const { login, db, empId } = await setup();
+    const a = await login('e@test.com');
+    await a.post('/api/clock/in').expect(200);
+    await a.post('/api/clock/break').expect(200);
+    const hmOf = (d: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
+    const br = db.get('SELECT * FROM breaks')!;
+    // הפסקה שהתחילה לפני 30 דקות, כדי שיהיה טווח תקף
+    const start = new Date(Date.now() - 30 * 60_000);
+    db.run('UPDATE breaks SET start_at=? WHERE id=?', [start.toISOString(), br.id]);
+    db.run('UPDATE shifts SET start_at=? WHERE employee_id=?', [new Date(Date.now() - 60 * 60_000).toISOString(), empId]);
+    if (localDay(start) === localDay(new Date())) {
+      await a.post('/api/clock/resume').send({ endTime: hmOf(new Date(Date.now() - 45 * 60_000)) }).expect(400);
+      await a.post('/api/clock/resume').send({ endTime: '25:00' }).expect(400);
+      await a.post('/api/clock/resume').send({ endTime: hmOf(new Date(Date.now() - 10 * 60_000)) }).expect(200);
+      const done = db.get('SELECT * FROM breaks WHERE id=?', [br.id])!;
+      expect(Date.parse(done.end_at)).toBeLessThan(Date.now() - 5 * 60_000);
+      expect(db.get(`SELECT 1 x FROM audit_log WHERE entity_id=? AND action='manual-resume'`, [br.id])).toBeTruthy();
+    }
+  });
   it('הפסקה כשלא במשמרת: 409 עם הודעה בעברית', async () => {
     const { login } = await setup();
     const a = await login('e@test.com');
@@ -240,6 +279,31 @@ describe('בקשות, תיקון דיווח ונעילה', () => {
     const log = db.get(`SELECT * FROM audit_log WHERE entity='shift'`)!;
     expect(JSON.parse(log.before).endAt).toBe('2026-12-02T21:00:00.000Z');
     expect(db.get('SELECT needs_fix FROM shifts WHERE id=?', ['s1'])!.needs_fix).toBe(0);
+  });
+  it('שני תיקונים לאותו יום: האחרון מכריע ואין ספירה כפולה', async () => {
+    const { login, db, empId } = await setup();
+    // ביום יש כבר שתי משמרות סגורות
+    db.run('INSERT INTO shifts(id,employee_id,start_at,end_at) VALUES(?,?,?,?)', ['s1', empId, '2026-12-03T06:00:00.000Z', '2026-12-03T10:00:00.000Z']);
+    db.run('INSERT INTO shifts(id,employee_id,start_at,end_at) VALUES(?,?,?,?)', ['s2', empId, '2026-12-03T11:00:00.000Z', '2026-12-03T15:00:00.000Z']);
+    const a = await login('e@test.com');
+    const m = await login('m@test.com');
+    const ask = async (start: string, end: string, at: string) => {
+      const r = (await a.post('/api/requests').send({ type: 'CORRECTION', fromDate: '2026-12-03', correction: { start, end } }).expect(201)).body;
+      db.run('UPDATE requests SET created_at=? WHERE id=?', [at, r.id]);
+      return r.id as string;
+    };
+    const first = await ask('09:00', '17:00', '2026-12-04T08:00:00.000Z');
+    const second = await ask('10:00', '16:00', '2026-12-04T09:00:00.000Z');
+    await m.post(`/api/requests/${first}/decide`).send({ approve: true }).expect(200);
+    await m.post(`/api/requests/${second}/decide`).send({ approve: true }).expect(200);
+    const day = () => db.all(`SELECT * FROM shifts WHERE employee_id=? AND start_at LIKE '2026-12-03%'`, [empId]);
+    expect(day()).toHaveLength(1);
+    expect(day()[0].start_at).toBe('2026-12-03T08:00:00.000Z');
+    expect(day()[0].end_at).toBe('2026-12-03T14:00:00.000Z');
+    // בקשה ישנה שמאושרת מאוחר לא דורסת את החדשה
+    const old = await ask('07:00', '08:00', '2026-12-04T07:00:00.000Z');
+    await m.post(`/api/requests/${old}/decide`).send({ approve: true }).expect(200);
+    expect(day()[0].end_at).toBe('2026-12-03T14:00:00.000Z');
   });
   it('בקשה שכבר טופלה לא מטופלת שוב', async () => {
     const { login } = await setup();

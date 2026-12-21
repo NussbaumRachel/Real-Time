@@ -13,6 +13,8 @@ export default function Clock({ stamp }: { stamp: number }) {
   const [, tick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [home, setHome] = useState(false);
+  const [manual, setManual] = useState(false);
+  const [startTime, setStartTime] = useState('');
   const [askTimers, setAskTimers] = useState<{ running: RunningTimer[]; reason: string } | null>(null);
   const fetchedAt = useRef(Date.now());
   useEffect(() => { fetchedAt.current = Date.now(); }, [s]);
@@ -22,8 +24,13 @@ export default function Clock({ stamp }: { stamp: number }) {
   const act = async (action: string) => {
     setBusy(true);
     try {
-      const next = await api(`/clock/${action}`, { body: action === 'in' ? { location: home ? 'HOME' : 'OFFICE' } : {} });
+      const body: Record<string, string> = action === 'in' ? { location: home ? 'HOME' : 'OFFICE' } : {};
+      if (action === 'in' && manual && startTime) body.startTime = startTime;
+      if (action === 'resume' && manual && startTime) body.endTime = startTime;
+      const next = await api(`/clock/${action}`, { body });
       setData(next);
+      setManual(false);
+      setStartTime('');
       // יציאה להפסקה או סיום יום כששעוני משימות רצים: שואלים מה לעשות איתם
       if ((action === 'break' || action === 'out') && next.taskTimers?.length)
         setAskTimers({ running: next.taskTimers, reason: action === 'break' ? 'יצאת להפסקה' : 'סיימת את היום' });
@@ -54,6 +61,10 @@ export default function Clock({ stamp }: { stamp: number }) {
     }
     segs.push({ from: cur, to: end, kind: 'w' });
   }
+  const firstToday = s.state === 'OFF' && s.todayShifts.length === 0;
+  const nowHm = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const openBreakStart = s.todayShifts.flatMap((x: any) => x.breaks).find((b: any) => !b.endAt)?.startAt as string | undefined;
+  const openBreakHm = openBreakStart ? new Date(openBreakStart).toLocaleTimeString('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : undefined;
   const t0 = segs.length ? Math.min(...segs.map(x => x.from)) : now;
   const span = Math.max(1, now - t0);
 
@@ -76,6 +87,12 @@ export default function Clock({ stamp }: { stamp: number }) {
             <label className="inline">
               <input type="checkbox" checked={home} onChange={e => setHome(e.target.checked)} /> עבודה מהבית
             </label>
+            {firstToday && (
+              <label className="inline">
+                <input type="checkbox" checked={manual} onChange={e => { setManual(e.target.checked); if (e.target.checked && !startTime) setStartTime(nowHm); }} /> עדכון שעת כניסה ידני
+                {manual && <input type="time" value={startTime} max={nowHm} onChange={e => setStartTime(e.target.value)} aria-label="שעת כניסה בפועל" />}
+              </label>
+            )}
           </>}
           {s.state === 'WORKING' && <>
             <button className="btn br" disabled={busy} onClick={() => act('break')}>הפסקה</button>
@@ -84,6 +101,10 @@ export default function Clock({ stamp }: { stamp: number }) {
           {s.state === 'ON_BREAK' && <>
             <button className="btn go" disabled={busy} onClick={() => act('resume')}>חזרה לעבודה</button>
             <button className="btn stop" disabled={busy} onClick={() => act('out')}>סיום יום</button>
+            <label className="inline">
+              <input type="checkbox" checked={manual} onChange={e => { setManual(e.target.checked); if (e.target.checked && !startTime) setStartTime(nowHm); }} /> עדכון שעת חזרה ידני
+              {manual && <input type="time" value={startTime} min={openBreakHm} max={nowHm} onChange={e => setStartTime(e.target.value)} aria-label="שעת חזרה בפועל" />}
+            </label>
           </>}
         </div>
         {segs.length > 0 && (

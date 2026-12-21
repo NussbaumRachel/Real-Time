@@ -222,9 +222,43 @@ export function createApp(cfg: AppConfig) {
   api.get('/clock/state', (_req, res) => res.json(clockState(me(res).id)));
   api.post('/clock/:action', (req, res) => {
     const action = z.enum(['in', 'break', 'resume', 'out'], { message: 'פעולה לא מוכרת.' }).parse(req.params.action) as ClockAction;
-    const loc = z.object({ location: z.enum(['OFFICE', 'HOME']).optional() }).parse(req.body ?? {}).location;
-    if (action === 'in' && isLocked(localDay(new Date()))) throw new HttpError(409, 'התקופה נעולה לעריכה.');
-    applyAction(db, me(res).id, action, new Date(), loc);
+    const body = z.object({
+      location: z.enum(['OFFICE', 'HOME']).optional(),
+      startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעת כניסה לא תקינה.').optional(),
+      endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'שעת חזרה לא תקינה.').optional(),
+    }).parse(req.body ?? {});
+    const nowDate = new Date();
+    if (action === 'in' && isLocked(localDay(nowDate))) throw new HttpError(409, 'התקופה נעולה לעריכה.');
+    // כניסה ראשונה ביום: אפשר לדווח ידנית על שעת הכניסה האמיתית (כשהמערכת לא הייתה זמינה)
+    let startAt = nowDate;
+    if (action === 'in' && body.startTime) {
+      const today = localDay(nowDate);
+      const hadShiftToday = db
+        .all('SELECT start_at FROM shifts WHERE employee_id=? AND start_at>=?', [me(res).id, addDays(today, -1) + 'T00:00:00Z'])
+        .some(s => localDay(s.start_at) === today);
+      if (hadShiftToday) throw new HttpError(409, 'אפשר לעדכן שעת כניסה ידנית רק בהפעלה הראשונה של היום.');
+      startAt = localToUtc(today, body.startTime);
+      if (startAt.getTime() > nowDate.getTime()) throw new HttpError(400, 'שעת הכניסה לא יכולה להיות בעתיד.');
+    }
+    // חזרה מהפסקה: אפשר לדווח ידנית מתי באמת חזרו (למי ששכח ללחוץ ונזכר מאוחר)
+    let manualResume: { breakId: string; breakStart: string } | null = null;
+    if (action === 'resume' && body.endTime) {
+      const sh = openShift(db, me(res).id);
+      const br = sh ? db.get('SELECT * FROM breaks WHERE shift_id=? AND end_at IS NULL', [sh.id]) : undefined;
+      if (br) {
+        startAt = localToUtc(localDay(nowDate), body.endTime);
+        if (startAt.getTime() > nowDate.getTime()) throw new HttpError(400, 'שעת החזרה לא יכולה להיות בעתיד.');
+        if (startAt.getTime() < Date.parse(br.start_at)) throw new HttpError(400, 'שעת החזרה לא יכולה להיות לפני תחילת ההפסקה.');
+        manualResume = { breakId: br.id, breakStart: br.start_at };
+      }
+    }
+    applyAction(db, me(res).id, action, startAt, body.location);
+    if (manualResume) {
+      audit(me(res).id, 'break', manualResume.breakId, 'manual-resume', { clickedAt: nowDate.toISOString() }, { endAt: startAt.toISOString() });
+    } else if (startAt !== nowDate) {
+      const sh = openShift(db, me(res).id)!;
+      audit(me(res).id, 'shift', sh.id, 'manual-start', { clickedAt: nowDate.toISOString() }, { startAt: startAt.toISOString() });
+    }
     emitPresence(me(res).id);
     res.json(clockState(me(res).id));
   });
@@ -1057,14 +1091,29 @@ export function createApp(cfg: AppConfig) {
       const c = JSON.parse(r.payload) as { start: string; end: string };
       const startAt = localToUtc(r.from_date, c.start).toISOString();
       const endAt = localToUtc(r.from_date, c.end).toISOString();
-      const existing = db
+      // התיקון האחרון מכריע: אם כבר אושר תיקון חדש יותר לאותו יום, הבקשה הישנה לא דורסת אותו
+      const newer = db.all(
+        `SELECT payload FROM requests WHERE employee_id=? AND type='CORRECTION' AND status='APPROVED' AND from_date=? AND created_at>? AND id<>?`,
+        [r.employee_id, r.from_date, r.created_at, r.id]);
+      if (newer.length) return;
+      const dayShifts = db
         .all('SELECT * FROM shifts WHERE employee_id=? AND start_at>=? AND start_at<? ORDER BY start_at', [
           r.employee_id, addDays(r.from_date, -1) + 'T00:00:00Z', addDays(r.from_date, 2) + 'T00:00:00Z',
         ])
-        .find(s => localDay(s.start_at) === r.from_date);
+        .filter(s => localDay(s.start_at) === r.from_date);
+      const existing = dayShifts[0];
+      // התיקון מחליף את כל היום: משמרות סגורות נוספות באותו יום נמחקות כדי שלא יצטרפו לשעות
+      for (const extra of dayShifts.slice(1).filter(s => s.end_at)) {
+        db.run('DELETE FROM breaks WHERE shift_id=?', [extra.id]);
+        db.run('DELETE FROM shifts WHERE id=?', [extra.id]);
+        audit(actor, 'shift', extra.id, 'replaced-by-correction', { startAt: extra.start_at, endAt: extra.end_at }, null);
+      }
       if (existing) {
         db.run('UPDATE shifts SET start_at=?, end_at=?, needs_fix=0 WHERE id=?', [startAt, endAt, existing.id]);
         db.run('UPDATE breaks SET end_at=? WHERE shift_id=? AND end_at IS NULL', [endAt, existing.id]);
+        // הפסקות שנשארו מחוץ לחלון המתוקן לא נספרות
+        db.run('DELETE FROM breaks WHERE shift_id=? AND (start_at<? OR start_at>=?)', [existing.id, startAt, endAt]);
+        db.run('UPDATE breaks SET end_at=? WHERE shift_id=? AND end_at>?', [endAt, existing.id, endAt]);
         audit(actor, 'shift', existing.id, 'correct', { startAt: existing.start_at, endAt: existing.end_at }, { startAt, endAt });
       } else {
         const id = newId();
