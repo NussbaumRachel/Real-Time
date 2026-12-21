@@ -730,7 +730,7 @@ export function createMediaRouter(m: MediaRuntime, audit: AuditFn) {
     const description = `${c.body}\n\n— מתוך הערה בספריית הסרטונים${ver ? ` (גרסה V${ver.number})` : ''}.`.slice(0, 2000);
     const tid = newId();
     db.tx(() => {
-      db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)', [
+      db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tasks))', [
         tid, title, description, 'TODO', b.priority, b.dueDate ?? null, assignee, me(res).id, now(), assignee ? now() : null, v.project_id ?? null,
       ]);
       db.run(`UPDATE media_comments SET task_id=?, kind='CHANGE_REQUEST' WHERE id=?`, [tid, c.id]);

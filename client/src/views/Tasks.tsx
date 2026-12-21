@@ -27,7 +27,7 @@ function matches(t: any, f: Filters, day: string) {
   if (f.due === 'none' && t.dueDate) return false;
   const words = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length) {
-    const hay = [t.title, t.description, t.projectName, t.parentTitle, t.assigneeName, t.createdByName].filter(Boolean).join(' ').toLowerCase();
+    const hay = [t.code, t.title, t.description, t.projectName, t.parentTitle, t.assigneeName, t.createdByName].filter(Boolean).join(' ').toLowerCase();
     if (!words.every(w => hay.includes(w))) return false;
   }
   return true;
@@ -275,7 +275,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
         <div className="open-grid">
           {open.map(t => (
             <div key={t.id} className={'task clickable' + (t.pinned ? ' hot' : '')} onClick={e => openCard(e, t)}>
-              <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.title}</button>
+              <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.code && <span className="muted task-code">{t.code} </span>}{t.title}</button>
               {meta(t)}
               <div className="row">
                 <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}{t.estimateMin && ` · הערכה ${fmtMin(t.estimateMin)}`}</span>
@@ -298,7 +298,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
             <h4>{label} ({mine.filter(t => t.status === st).length})</h4>
             {mine.filter(t => t.status === st).map(t => (
               <div key={t.id} className={'task clickable' + (t.pinned ? ' hot' : '')} onClick={e => openCard(e, t)}>
-                <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.title}</button>
+                <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.code && <span className="muted task-code">{t.code} </span>}{t.title}</button>
                 {meta(t)}
                 <div className="row">
                   <span>{isM && t.assigneeName && `${t.assigneeName} · `}{PRIO[t.priority]}</span>

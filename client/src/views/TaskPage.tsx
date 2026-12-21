@@ -149,7 +149,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
   return (
     <>
       <button className="btn sm gh" onClick={onBack}>→ חזרה למשימות</button>
-      <h1>{task.pinned && '🔥 '}{task.title}</h1>
+      <h1>{task.pinned && '🔥 '}{task.code && <span className="muted task-code">{task.code} </span>}{task.title}</h1>
       <p className="sub">
         {task.open ? 'משימה פתוחה לכולם' : `באחריות ${task.assigneeName}`}
         {task.createdByName && ` · הועלתה על ידי ${task.createdByName}`}

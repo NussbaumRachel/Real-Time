@@ -461,7 +461,7 @@ export function createApp(cfg: AppConfig) {
   function taskOut(t: Row) {
     const overdue = !!t.due_date && t.status !== 'DONE' && t.due_date < localDay(new Date());
     return {
-      id: t.id, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
+      id: t.id, code: t.seq ? `RT-${t.seq}` : null, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
       dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, open: !t.assignee_id,
       claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
       doneNote: t.done_note ?? null,
@@ -693,7 +693,7 @@ export function createApp(cfg: AppConfig) {
     checkProject(b.projectId);
     const id = newId();
     const now = new Date().toISOString();
-    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', [
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tasks))', [
       id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
       b.projectId ?? null, b.estimateMin ?? null,
     ]);
@@ -1006,7 +1006,7 @@ export function createApp(cfg: AppConfig) {
       items.map(i => {
         const id = newId();
         const assignee = i.target === 'me' ? me(res).id : null;
-        db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,parent_id,estimate_min) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', [
+        db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,parent_id,estimate_min,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tasks))', [
           id, i.title, i.description?.trim() || null, 'TODO', i.priority, t.due_date, assignee, me(res).id, now, assignee ? now : null, t.project_id, t.id,
           i.estimateMin ?? null,
         ]);

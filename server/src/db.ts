@@ -119,6 +119,15 @@ function migrate(db: DB) {
   if (!acols.has('chat_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_id TEXT');
   if (!acols.has('chat_message_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_message_id TEXT');
   db.run('CREATE INDEX IF NOT EXISTS idx_att_chat_msg ON attachments(chat_message_id)');
+  // מספר מזהה רץ וייחודי לכל משימה (מוצג כ-RT-12). משימות קיימות ממוספרות לפי סדר היצירה.
+  if (!db.all('PRAGMA table_info(tasks)').some(c => c.name === 'seq')) {
+    db.tx(() => {
+      db.run('ALTER TABLE tasks ADD COLUMN seq INTEGER');
+      db.run(`UPDATE tasks SET seq = (SELECT COUNT(*) FROM tasks o WHERE o.created_at < tasks.created_at
+              OR (o.created_at = tasks.created_at AND o.rowid <= tasks.rowid))`);
+    });
+  }
+  db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_seq ON tasks(seq)');
   // ספריית סרטונים: טבלאות media_* חדשות ועמודת הרשאות וידאו לעובדים
   migrateMedia(db, newId);
 }
