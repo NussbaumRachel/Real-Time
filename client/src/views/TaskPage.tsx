@@ -3,6 +3,7 @@ import { api, uploadFile } from '../api';
 import { fmtHMS, fmtMin, useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
+import DependencyPicker, { TaskRef, refLabel } from './DependencyPicker';
 import SubtaskProgress from './Progress';
 import { Attachment, FileList, MAX_FILE_MB, tooBig } from './Files';
 
@@ -41,7 +42,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
   const canEdit = !!task && (isM || task.assigneeId === me.id || (task.open && !!task.waitingFor && task.createdById === me.id));
   const canDepend = !!task && canEdit && (isM || task.createdById === me.id);
   const { data: allTasks } = useLoad<any[]>(() => api('/tasks'), [taskId]);
-  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; doneNote: string; estimateH: string; dependsOnId: string } | null>(null);
+  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; doneNote: string; estimateH: string; dependsOnIds: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   // הצעת עובד מה-AI (מנהל): מציגים הצעה ונימוק, והמנהל מחליט אם לבחור בה
   type Pick = { employeeId: string; name: string; reason: string };
@@ -61,14 +62,14 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
         title: task.title, description: task.description ?? '', status: task.status, priority: task.priority,
         dueDate: task.dueDate ?? '', projectId: task.projectId ?? '', assigneeId: task.assigneeId ?? OPEN, doneNote: task.doneNote ?? '',
         estimateH: task.estimateMin ? String(Math.round((task.estimateMin / 60) * 100) / 100) : '',
-        dependsOnId: task.dependsOn?.id ?? '',
+        dependsOnIds: task.dependsOn.map((d: TaskRef) => d.id),
       });
     }
   }, [task, form]);
   const dirty = !!task && !!form && (
     form.title !== task.title || form.description !== (task.description ?? '') || form.status !== task.status || form.priority !== task.priority ||
     form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN) ||
-    form.doneNote !== (task.doneNote ?? '') || form.dependsOnId !== (task.dependsOn?.id ?? '') ||
+    form.doneNote !== (task.doneNote ?? '') || [...form.dependsOnIds].sort().join() !== task.dependsOn.map((d: TaskRef) => d.id).sort().join() ||
     estimateOf(form.estimateH) !== (task.estimateMin ?? null)
   );
 
@@ -82,7 +83,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
         dueDate: form.dueDate || null, projectId: form.projectId || null, estimateMin: estimateOf(form.estimateH),
         doneNote: form.doneNote.trim() || null,
       };
-      if (canDepend) body.dependsOnId = form.dependsOnId || null;
+      if (canDepend) body.dependsOnIds = form.dependsOnIds;
       if (isM) body.assigneeId = form.assigneeId === OPEN ? null : form.assigneeId;
       const out = await api(`/tasks/${taskId}`, { method: 'PATCH', body });
       setTask(out);
@@ -149,8 +150,10 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
 
   const set = (patch: Partial<NonNullable<typeof form>>) => setForm(f => ({ ...f!, ...patch }));
   const activeProjects = projects?.filter(p => p.active || p.id === task.projectId) ?? [];
-  // אפשר לבחור משימה שעוד לא הושלמה; התלות הנוכחית מוצגת תמיד
-  const depOptions = (allTasks ?? []).filter(t => t.id !== taskId && t.id !== task.parentId && t.status !== 'DONE' && t.id !== task.dependsOn?.id);
+  // אפשר לבחור משימות שעוד לא הושלמו; התלויות הנוכחיות מוצגות תמיד
+  const depOptions: TaskRef[] = [...task.dependsOn, ...(allTasks ?? [])
+    .filter(t => t.id !== taskId && t.id !== task.parentId && !task.dependsOn.some((d: TaskRef) => d.id === t.id))
+    .map(t => ({ id: t.id, code: t.code, title: t.title, done: t.status === 'DONE' }))];
   const people = isM ? (emps?.filter(e => e.active) ?? []) : [];
 
   return (
@@ -164,7 +167,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
       </p>
 
       {task.waitingFor && (
-        <p className="waiting-note" role="status">⏳ ממתינה לסיום <b>{task.waitingFor.code && `${task.waitingFor.code} · `}{task.waitingFor.title}</b>. עד אז היא מוסתרת מהעובדים ואי אפשר להתחיל בה.</p>
+        <p className="waiting-note" role="status">⏳ ממתינה לסיום <b>{task.waitingFor.map(refLabel).join(', ')}</b>. עד אז היא מוסתרת מהעובדים ואי אפשר להתחיל בה.</p>
       )}
 
       <div className="task-page">
@@ -205,16 +208,12 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
             )}
             {canDepend
               ? (
-                <label>תלויה במשימה
-                  <select value={form.dependsOnId} onChange={e => set({ dependsOnId: e.target.value })}>
-                    <option value="">לא תלויה</option>
-                    {task.dependsOn && <option value={task.dependsOn.id}>{task.dependsOn.code && `${task.dependsOn.code} · `}{task.dependsOn.title}{task.dependsOn.done && ' ✔ הושלמה'}</option>}
-                    {depOptions.map(t => <option key={t.id} value={t.id}>{t.code && `${t.code} · `}{t.title}</option>)}
-                  </select>
-                  <small className="muted">המשימה תופיע לעובדים רק כשהמשימה שנבחרה תושלם.</small>
-                </label>
+                <>
+                  <DependencyPicker options={depOptions} value={form.dependsOnIds} onChange={ids => set({ dependsOnIds: ids })} />
+                  <small className="muted">המשימה תופיע לעובדים רק כשכל המשימות שנבחרו יושלמו.</small>
+                </>
               )
-              : task.dependsOn && <p className="muted">🔗 באה אחרי: {task.dependsOn.code && `${task.dependsOn.code} · `}{task.dependsOn.title}{task.dependsOn.done && ' ✔'}</p>}
+              : task.dependsOn.length > 0 && <p className="muted">🔗 באה אחרי: {task.dependsOn.map((d: TaskRef) => `${refLabel(d)}${d.done ? ' ✔' : ''}`).join(', ')}</p>}
             <div className="row2">
               <label>פרויקט
                 <select value={form.projectId} onChange={e => set({ projectId: e.target.value })}>

@@ -401,3 +401,7 @@ input.num{width:90px}
 .task.waiting .tag{background:var(--a2-c);color:var(--a2-d);overflow-wrap:anywhere}
 .waiting-note{background:var(--a2-c);color:var(--a2-d);border-radius:var(--rad);padding:10px 14px;margin-bottom:16px}
 .dep-select{max-width:220px}
+.deps{display:flex;flex-direction:column;gap:6px;min-width:0}
+.dep-chips{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.dep-chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:2px 10px;border-radius:99px;background:var(--a2-c);color:var(--a2-d);overflow-wrap:anywhere}
+.dep-chip.done{background:var(--g-c);color:var(--g-d)}

@@ -4,6 +4,7 @@ import { fmtHMS, fmtMin, today, useLoad, useSocketEvent } from '../util';
 import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
 import SplitDialog from './SplitDialog';
 import TaskPage from './TaskPage';
+import DependencyPicker, { TaskRef, refLabel } from './DependencyPicker';
 import SubtaskProgress from './Progress';
 import { useToast } from '../toast';
 import type { Me } from '../App';
@@ -48,7 +49,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   const [splitting, setSplitting] = useState<any>(null);
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
-  const [dependsOn, setDependsOn] = useState(''); // המשימה החדשה תופיע רק אחרי שהמשימה הזו תושלם
+  const [dependsOn, setDependsOn] = useState<string[]>([]); // המשימה החדשה תופיע רק אחרי שכל המשימות האלה יושלמו
   const [prio, setPrio] = useState(2);
   const [target, setTarget] = useState<string>(me.id); // למי המשימה: אני, עובד אחר (מנהל) או פתוחה לכולם
   const [who, setWho] = useState<string>(ALL); // סינון הקנבן לפי עובד (מנהל)
@@ -102,9 +103,9 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
     e.preventDefault();
     const open = target === OPEN;
     run(async () => {
-      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined, projectId: projectId || null, dependsOnId: dependsOn || null } });
-      setTitle(''); setDue(''); setDependsOn('');
-    }, dependsOn ? 'המשימה נוספה, ותופיע לעובדים כשהמשימה הקודמת תושלם' : open ? 'המשימה נוספה ללוח הפתוח' : undefined);
+      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined, projectId: projectId || null, dependsOnIds: dependsOn } });
+      setTitle(''); setDue(''); setDependsOn([]);
+    }, dependsOn.length ? 'המשימה נוספה, ותופיע לעובדים כשהמשימות שהיא תלויה בהן יושלמו' : open ? 'המשימה נוספה ללוח הפתוח' : undefined);
   };
   const move = (t: any, dir: number) => {
     const i = COLS.findIndex(c => c[0] === t.status) + dir;
@@ -225,12 +226,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
           </select>
         </label>
         {(tasks?.some(t => t.status !== 'DONE') ?? false) && (
-          <label>תלויה במשימה
-            <select className="dep-select" value={dependsOn} onChange={e => setDependsOn(e.target.value)} title="המשימה החדשה תופיע לעובדים רק כשהמשימה שתיבחר תושלם">
-              <option value="">לא תלויה</option>
-              {tasks!.filter(t => t.status !== 'DONE').map(t => <option key={t.id} value={t.id}>{t.code && `${t.code} · `}{t.title}</option>)}
-            </select>
-          </label>
+          <DependencyPicker options={tasks!.map(t => ({ id: t.id, code: t.code, title: t.title, done: t.status === 'DONE' }))} value={dependsOn} onChange={setDependsOn} />
         )}
         <button className="btn sm">הוספה</button>
       </form>
@@ -305,13 +301,13 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
 
       {waiting.length > 0 && (
         <div className="card">
-          <h3>⏳ ממתינות למשימה אחרת ({waiting.length})</h3>
-          <p className="muted">העובדים לא רואים את המשימות האלה. כל משימה תופיע אצלם אוטומטית כשהמשימה שהיא תלויה בה תושלם.</p>
+          <h3>⏳ ממתינות למשימות אחרות ({waiting.length})</h3>
+          <p className="muted">העובדים לא רואים את המשימות האלה. כל משימה תופיע אצלם אוטומטית כשכל המשימות שהיא תלויה בהן יושלמו.</p>
           <div className="open-grid">
             {waiting.map(t => (
               <div key={t.id} className="task clickable waiting" onClick={e => openCard(e, t)}>
                 <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.code && <span className="muted task-code">{t.code} </span>}{t.title}</button>
-                <div className="row start"><span className="tag">⏳ אחרי: {t.waitingFor.code && `${t.waitingFor.code} · `}{t.waitingFor.title}</span></div>
+                <div className="row start">{t.waitingFor.map((w: TaskRef) => <span key={w.id} className="tag">⏳ אחרי: {refLabel(w)}</span>)}</div>
                 {meta(t)}
                 <div className="row">
                   <span>{t.open ? '🙋 פתוחה לכולם' : t.assigneeName} · {PRIO[t.priority]}</span>

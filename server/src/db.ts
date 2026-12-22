@@ -128,8 +128,6 @@ function migrate(db: DB) {
     });
   }
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_seq ON tasks(seq)');
-  // תלות: המשימה מוסתרת מהעובדים עד שהמשימה הזו (depends_on_id) הושלמה
-  if (!names.has('depends_on_id')) db.run('ALTER TABLE tasks ADD COLUMN depends_on_id TEXT');
   // ספריית סרטונים: טבלאות media_* חדשות ועמודת הרשאות וידאו לעובדים
   migrateMedia(db, newId);
 }
@@ -147,6 +145,10 @@ CREATE INDEX IF NOT EXISTS idx_shifts_emp ON shifts(employee_id, start_at);
 CREATE TABLE IF NOT EXISTS breaks(
   id TEXT PRIMARY KEY, shift_id TEXT NOT NULL REFERENCES shifts(id), start_at TEXT NOT NULL, end_at TEXT);
 CREATE TABLE IF NOT EXISTS tasks(${TASKS_COLUMNS});
+-- תלות בין משימות: task_id מוסתרת מהעובדים עד שכל המשימות שהיא תלויה בהן (depends_on_id) הושלמו
+CREATE TABLE IF NOT EXISTS task_dependencies(
+  task_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, PRIMARY KEY(task_id, depends_on_id));
+CREATE INDEX IF NOT EXISTS idx_task_deps_on ON task_dependencies(depends_on_id);
 CREATE TABLE IF NOT EXISTS task_time_entries(
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL, employee_id TEXT NOT NULL REFERENCES employees(id),
   start_at TEXT NOT NULL, end_at TEXT, auto_stop_at TEXT, auto_closed INTEGER NOT NULL DEFAULT 0);

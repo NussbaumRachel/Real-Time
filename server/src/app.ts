@@ -59,12 +59,10 @@ const hhmmFmt = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-d
 const timeHHMM = (iso: string) => hhmmFmt.format(new Date(iso));
 /** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
 const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title,
-  dep.title dep_title, dep.seq dep_seq, dep.status dep_status,
   (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id) sub_total,
   (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id AND s.status='DONE') sub_done FROM tasks t
   LEFT JOIN employees a ON a.id=t.assignee_id LEFT JOIN employees c ON c.id=t.created_by_id
-  LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN tasks par ON par.id=t.parent_id
-  LEFT JOIN tasks dep ON dep.id=t.depends_on_id`;
+  LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN tasks par ON par.id=t.parent_id`;
 
 export function publicEmployee(e: Row) {
   return {
@@ -426,9 +424,9 @@ export function createApp(cfg: AppConfig) {
       weeklyTargetHours: getSettings(db).weeklyTargetHours, byDay,
       openTasks: db
         .all(`${TASK_SELECT} WHERE t.assignee_id=? AND t.status<>'DONE' ORDER BY t.pinned DESC, t.priority DESC, t.due_date`, [id])
-        .filter(t => !blockerOf(t))
+        .filter(t => !blockersOf(t))
         .map(taskOut),
-      unclaimedTasks: db.all(`SELECT * FROM tasks WHERE assignee_id IS NULL AND status<>'DONE'`).filter(t => !blockerOf(t)).length,
+      unclaimedTasks: db.all(`SELECT * FROM tasks WHERE assignee_id IS NULL AND status<>'DONE'`).filter(t => !blockersOf(t)).length,
     });
   });
 
@@ -461,21 +459,29 @@ export function createApp(cfg: AppConfig) {
 
   // ---------- משימות ----------
   // משימה בלי אחראי (assignee_id ריק) היא "פתוחה לכולם": כל עובד רואה אותה ויכול לקחת אותה לאחריותו.
+  /** המשימות שמשימה תלויה בהן, לפי סדר יצירתן */
+  const depsOf = (taskId: string) =>
+    db.all('SELECT d.* FROM task_dependencies x JOIN tasks d ON d.id=x.depends_on_id WHERE x.task_id=? ORDER BY d.seq', [taskId]);
+  const setDeps = (taskId: string, ids: string[]) => {
+    db.run('DELETE FROM task_dependencies WHERE task_id=?', [taskId]);
+    for (const d of ids) db.run('INSERT INTO task_dependencies(task_id,depends_on_id) VALUES(?,?)', [taskId, d]);
+  };
   /**
-   * תלות בין משימות: מחזיר את המשימה שמחכים לה, או null אם אפשר לעבוד.
+   * תלות בין משימות: מחזיר את כל המשימות שעוד מחכים להן, או null אם אפשר לעבוד (כולן הושלמו).
    * מחושב תמיד לפי המצב הנוכחי ולא נשמר, כך שאין דגל שיכול לצאת מסנכרון.
    * משימה שכבר התחילו (לא "לביצוע") לא נעלמת גם אם המשימה הקודמת נפתחה מחדש. תת־משימה ממתינה יחד עם משימת־האב שלה.
    */
-  function blockerOf(t: Row): Row | null {
+  function blockersOf(t: Row, deps: Row[] = depsOf(t.id)): Row[] | null {
     if (t.status !== 'TODO') return null;
-    const dep = t.depends_on_id ? db.get('SELECT * FROM tasks WHERE id=?', [t.depends_on_id]) : undefined;
-    if (dep && dep.status !== 'DONE') return dep;
+    const unfinished = deps.filter(d => d.status !== 'DONE');
+    if (unfinished.length) return unfinished;
     const parent = t.parent_id ? db.get('SELECT * FROM tasks WHERE id=?', [t.parent_id]) : undefined;
-    return parent ? blockerOf(parent) : null;
+    return parent ? blockersOf(parent) : null;
   }
   const taskCode = (seq: unknown) => (seq ? `RT-${seq}` : null);
   function taskOut(t: Row) {
-    const blocker = blockerOf(t);
+    const deps = depsOf(t.id);
+    const blockers = blockersOf(t, deps);
     const overdue = !!t.due_date && t.status !== 'DONE' && t.due_date < localDay(new Date());
     return {
       id: t.id, code: t.seq ? `RT-${t.seq}` : null, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
@@ -485,8 +491,8 @@ export function createApp(cfg: AppConfig) {
       projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
       subtasks: t.sub_total ? { total: t.sub_total as number, done: t.sub_done as number } : null,
       estimateMin: t.estimate_min ?? null,
-      dependsOn: t.dep_title ? { id: t.depends_on_id as string, code: taskCode(t.dep_seq), title: t.dep_title as string, done: t.dep_status === 'DONE' } : null,
-      waitingFor: blocker ? { id: blocker.id as string, code: taskCode(blocker.seq), title: blocker.title as string } : null,
+      dependsOn: deps.map(d => ({ id: d.id as string, code: taskCode(d.seq), title: d.title as string, done: d.status === 'DONE' })),
+      waitingFor: blockers?.map(d => ({ id: d.id as string, code: taskCode(d.seq), title: d.title as string })) ?? null,
     };
   }
   const getTask = (id: string) => db.get(`${TASK_SELECT} WHERE t.id=?`, [id]);
@@ -512,7 +518,7 @@ export function createApp(cfg: AppConfig) {
     projectId: z.string().nullable().optional(),
     doneNote: z.string().trim().max(2000).nullable().optional(), // "מה בוצע": תקציר אופציונלי בסיום משימה
     estimateMin: estimateMin.nullable().optional(),
-    dependsOnId: z.string().nullable().optional(), // המשימה תופיע לעובדים רק כשהמשימה הזו תושלם
+    dependsOnIds: z.array(z.string()).max(20, 'משימה יכולה להיות תלויה בעד 20 משימות').transform(a => [...new Set(a)]).optional(), // המשימה תופיע לעובדים רק כשכולן יושלמו
   });
   /** בודק שאפשר לקבוע תלות: המשימה קיימת וגלויה למשתמש, ואין מעגל שבו משימות מחכות זו לזו לנצח */
   const checkDependency = (depId: string, u: User, taskId?: string) => {
@@ -527,15 +533,14 @@ export function createApp(cfg: AppConfig) {
       if (!id || seen.has(id)) return;
       if (id === taskId) throw new HttpError(400, 'אי אפשר ליצור תלות מעגלית: המשימה שבחרתם כבר מחכה למשימה הזו.');
       seen.add(id);
-      const t = db.get('SELECT depends_on_id, parent_id FROM tasks WHERE id=?', [id]);
-      walk(t?.depends_on_id ?? null);
-      walk(t?.parent_id ?? null);
+      depsOf(id).forEach(d => walk(d.id));
+      walk(db.get('SELECT parent_id FROM tasks WHERE id=?', [id])?.parent_id ?? null);
     };
     walk(depId);
   };
   /** מזהי כל המשימות שממתינות כרגע */
   const waitingIds = () => new Set<string>(
-    db.all(`SELECT * FROM tasks WHERE status='TODO' AND (depends_on_id IS NOT NULL OR parent_id IS NOT NULL)`).filter(blockerOf).map(t => t.id));
+    db.all(`SELECT * FROM tasks WHERE status='TODO' AND (parent_id IS NOT NULL OR id IN (SELECT task_id FROM task_dependencies))`).filter(t => blockersOf(t)).map(t => t.id));
   /** אחרי שינוי: משימות ששוחררו מופיעות אצל העובדים עם התראה; משימות שחזרו להמתין נעלמות מהמסכים */
   const announceWaitingChanges = (before: Set<string>, res: Response, skipId?: string) => {
     const after = waitingIds();
@@ -564,11 +569,11 @@ export function createApp(cfg: AppConfig) {
   const canSeeTask = (t: Row, u: User) => {
     if (u.role === 'MANAGER') return true;
     // משימה שממתינה למשימה אחרת מוסתרת מכולם חוץ ממי שיצר אותה (וממנהלים), גם מהאחראי עליה
-    if (t.created_by_id !== u.id && blockerOf(t)) return false;
+    if (t.created_by_id !== u.id && blockersOf(t)) return false;
     return t.assignee_id === u.id || (!t.assignee_id && t.status !== 'DONE') ||
       !!db.get('SELECT 1 x FROM task_comments WHERE task_id=? AND (author_id=? OR to_id=?)', [t.id, u.id, u.id]);
   };
-  const waitingError = (b: Row) => new HttpError(409, `המשימה ממתינה לסיום "${b.title}", ולכן אי אפשר להתחיל בה עדיין.`);
+  const waitingError = (b: Row[]) => new HttpError(409, `המשימה ממתינה לסיום ${b.map(x => `"${x.title}"`).join(', ')}, ולכן אי אפשר להתחיל בה עדיין.`);
   const visibleTask = (id: string, res: Response) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
     if (!t || !canSeeTask(t, me(res))) throw new HttpError(404, 'המשימה לא נמצאה.');
@@ -577,7 +582,7 @@ export function createApp(cfg: AppConfig) {
   /** תתי־המשימות של משימה, עם הזמן שהושקע בכל אחת */
   api.get('/tasks/:id/subtasks', (req, res) => {
     const t = visibleTask(String(req.params.id), res);
-    res.json(withTime(db.all(`${TASK_SELECT} WHERE t.parent_id=? ORDER BY t.created_at, t.rowid`, [t.id]).filter(s => !blockerOf(s) || s.created_by_id === me(res).id || me(res).role === 'MANAGER'), me(res).id));
+    res.json(withTime(db.all(`${TASK_SELECT} WHERE t.parent_id=? ORDER BY t.created_at, t.rowid`, [t.id]).filter(s => !blockersOf(s) || s.created_by_id === me(res).id || me(res).role === 'MANAGER'), me(res).id));
   });
   /**
    * כשתת־המשימה האחרונה הושלמה: מי שאחראי על משימת־האב (ואם היא פתוחה, מי שהעלה אותה)
@@ -732,7 +737,7 @@ export function createApp(cfg: AppConfig) {
       if (b.toId === me(res).id) throw new HttpError(400, 'אי אפשר לשלוח שאלה לעצמך.');
       if (!db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [b.toId])) throw new HttpError(400, 'העובד לא נמצא.');
       const to = db.get('SELECT id,role,name FROM employees WHERE id=?', [b.toId]) as User;
-      if (blockerOf(t) && to.role !== 'MANAGER' && t.created_by_id !== to.id) throw new HttpError(400, 'המשימה עדיין ממתינה ומוסתרת מהעובד הזה, ולכן אי אפשר לשאול אותו עליה.');
+      if (blockersOf(t) && to.role !== 'MANAGER' && t.created_by_id !== to.id) throw new HttpError(400, 'המשימה עדיין ממתינה ומוסתרת מהעובד הזה, ולכן אי אפשר לשאול אותו עליה.');
     }
     const id = newId();
     db.run('INSERT INTO task_comments(id,task_id,author_id,to_id,body,created_at) VALUES(?,?,?,?,?,?)', [
@@ -743,7 +748,7 @@ export function createApp(cfg: AppConfig) {
     // מעדכנים את מי שמעורב במשימה: האחראי, מי שהעלה אותה, מי שכבר השתתף בשיחה ומי ששאלו אותו
     const people = new Set<string>([t.assignee_id, t.created_by_id, b.toId, ...db.all('SELECT DISTINCT author_id a FROM task_comments WHERE task_id=?', [t.id]).map(r => r.a)]
       .filter((x): x is string => !!x && x !== me(res).id)
-      .filter(x => !blockerOf(t) || canSeeTask(t, db.get('SELECT id,role,name FROM employees WHERE id=?', [x]) as User)));
+      .filter(x => !blockersOf(t) || canSeeTask(t, db.get('SELECT id,role,name FROM employees WHERE id=?', [x]) as User)));
     people.forEach(uid => cfg.io?.to(`user:${uid}`).emit('task:comment', { ...out, taskTitle: t.title }));
     if (b.toId) cfg.io?.to(`user:${b.toId}`).emit('task:question', { ...out, taskTitle: t.title });
     res.status(201).json(out);
@@ -755,17 +760,17 @@ export function createApp(cfg: AppConfig) {
     const assignee = b.open || (isManager && b.assigneeId === null) ? null : isManager ? (b.assigneeId ?? me(res).id) : me(res).id;
     if (assignee && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
     checkProject(b.projectId);
-    if (b.dependsOnId) {
-      checkDependency(b.dependsOnId, me(res));
-      const dep = db.get('SELECT * FROM tasks WHERE id=?', [b.dependsOnId])!;
-      if (dep.status !== 'DONE' && b.status && b.status !== 'TODO') throw waitingError(dep);
-    }
+    const dependsOnIds = b.dependsOnIds ?? [];
+    dependsOnIds.forEach(d => checkDependency(d, me(res)));
+    const unfinished = dependsOnIds.map(d => db.get('SELECT * FROM tasks WHERE id=?', [d])!).filter(d => d.status !== 'DONE');
+    if (unfinished.length && b.status && b.status !== 'TODO') throw waitingError(unfinished);
     const id = newId();
     const now = new Date().toISOString();
-    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min,depends_on_id,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tasks))', [
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tasks))', [
       id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
-      b.projectId ?? null, b.estimateMin ?? null, b.dependsOnId ?? null,
+      b.projectId ?? null, b.estimateMin ?? null,
     ]);
+    setDeps(id, dependsOnIds);
     const out = taskFor(id, res);
     // משימה ממתינה: האחראי יקבל התראה רק כשהיא תשתחרר
     if (out.waitingFor) emitTask('task:claimed', out);
@@ -777,19 +782,21 @@ export function createApp(cfg: AppConfig) {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
     const u = me(res);
     // עובד עורך רק משימות שלו. משימה פתוחה צריך קודם לקחת, חוץ ממשימה ממתינה (שאי אפשר לקחת): אותה עורך מי שיצר אותה.
-    if (!t || !canSeeTask(t, u) || (u.role !== 'MANAGER' && t.assignee_id !== u.id && !(!t.assignee_id && t.created_by_id === u.id && blockerOf(t))))
+    if (!t || !canSeeTask(t, u) || (u.role !== 'MANAGER' && t.assignee_id !== u.id && !(!t.assignee_id && t.created_by_id === u.id && blockersOf(t))))
       throw new HttpError(404, 'המשימה לא נמצאה.');
     const b = taskBody.partial().parse(req.body);
-    const dependsOnId = b.dependsOnId === undefined ? t.depends_on_id : b.dependsOnId;
-    const depChanged = (dependsOnId ?? null) !== (t.depends_on_id ?? null);
+    const oldDeps = depsOf(t.id).map(d => d.id as string);
+    const newDeps = b.dependsOnIds ?? oldDeps;
+    const added = newDeps.filter(d => !oldDeps.includes(d));
+    const depChanged = added.length > 0 || newDeps.length !== oldDeps.length;
     if (depChanged) {
       // האחראי שלא יצר את המשימה לא קובע תלות: היא הייתה נעלמת לו ולא היה יכול לבטל
       if (u.role !== 'MANAGER' && t.created_by_id !== u.id) throw new HttpError(403, 'רק מנהל או מי שיצר את המשימה יכולים לשנות במה היא תלויה.');
-      if (dependsOnId) checkDependency(dependsOnId, u, t.id);
+      added.forEach(d => checkDependency(d, u, t.id));
     }
     if ((b.status ?? t.status) !== 'TODO' && (depChanged || t.status === 'TODO')) {
-      const blocker = blockerOf({ ...t, status: 'TODO', depends_on_id: dependsOnId });
-      if (blocker) throw waitingError(blocker);
+      const blockers = blockersOf({ ...t, status: 'TODO' }, newDeps.map(d => db.get('SELECT * FROM tasks WHERE id=?', [d])!));
+      if (blockers) throw waitingError(blockers);
     }
     const waitingBefore = waitingIds();
     const assignee = me(res).role === 'MANAGER' && b.assigneeId !== undefined ? b.assigneeId : t.assignee_id;
@@ -799,12 +806,13 @@ export function createApp(cfg: AppConfig) {
     // משימה שהושלמה או עברה לאחראי אחר: השעונים שרצים עליה נעצרים
     if ((b.status === 'DONE' && t.status !== 'DONE') || assignee !== t.assignee_id) stopAllOnTask(db, t.id);
     checkProject(b.projectId);
-    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=?,estimate_min=?,done_note=?,depends_on_id=? WHERE id=?', [
+    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=?,estimate_min=?,done_note=? WHERE id=?', [
       b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
       b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId,
       b.estimateMin === undefined ? t.estimate_min : b.estimateMin,
-      b.doneNote === undefined ? t.done_note : b.doneNote || null, dependsOnId ?? null, t.id,
+      b.doneNote === undefined ? t.done_note : b.doneNote || null, t.id,
     ]);
+    if (depChanged) setDeps(t.id, newDeps);
     const out = taskFor(t.id, res);
     // משימה שהושלמה: מעדכנים ברקע את סיכום מצב הפרויקט, בלי להעכב את התשובה
     if (b.status === 'DONE' && t.status !== 'DONE' && out.projectId) requestStatusUpdate(out.projectId, t.id);
@@ -814,16 +822,19 @@ export function createApp(cfg: AppConfig) {
       if (assignee && assignee !== me(res).id && !out.waitingFor) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
     }
     if (b.status === 'DONE' && t.status !== 'DONE' && t.parent_id) notifyIfSubtasksDone(t.parent_id);
-    if (depChanged) audit(u.id, 'task', t.id, 'dependency', { dependsOnId: t.depends_on_id ?? null }, { dependsOnId: dependsOnId ?? null });
+    if (depChanged) audit(u.id, 'task', t.id, 'dependency', { dependsOnIds: oldDeps }, { dependsOnIds: newDeps });
     // המשימה שהאחראי שלה הוחלף עכשיו כבר דווחה למעלה
     announceWaitingChanges(waitingBefore, res, assignee !== t.assignee_id ? t.id : undefined);
+    // משימה שאחרים מחכים לה הושלמה או נפתחה מחדש: מרעננים את רשימת ההמתנה גם אם נשארו עוד משימות לחכות להן
+    if ((out.status === 'DONE') !== (t.status === 'DONE') && db.get('SELECT 1 x FROM task_dependencies WHERE depends_on_id=?', [t.id]))
+      cfg.io?.to('all').emit('task:claimed', { id: t.id });
     res.json(out);
   });
   api.post('/tasks/:id/claim', (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
-    if (!t || (blockerOf(t) && !canSeeTask(t, me(res)))) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (!t || (blockersOf(t) && !canSeeTask(t, me(res)))) throw new HttpError(404, 'המשימה לא נמצאה.');
     if (t.status === 'DONE') throw new HttpError(409, 'המשימה כבר הושלמה.');
-    const blocker = blockerOf(t);
+    const blocker = blockersOf(t);
     if (blocker) throw waitingError(blocker);
     // עדכון מותנה: רק אם המשימה עדיין פתוחה. מי שלחץ שני מקבל הודעה ולא דורס את הראשון.
     const changed = db.run('UPDATE tasks SET assignee_id=?, claimed_at=? WHERE id=? AND assignee_id IS NULL', [
@@ -1115,7 +1126,7 @@ export function createApp(cfg: AppConfig) {
     // pause: שעונים רצים שהמשתמש בחר להשהות. שעונים שלא ברשימה ממשיכים לרוץ במקביל.
     const { pause } = z.object({ pause: z.array(z.string()).max(50).default([]) }).parse(req.body ?? {});
     const t = db.get('SELECT * FROM tasks WHERE id=?', [String(req.params.id)]);
-    const blocker = t && blockerOf(t);
+    const blocker = t && blockersOf(t);
     if (blocker) throw canSeeTask(t, me(res)) ? waitingError(blocker) : new HttpError(404, 'המשימה לא נמצאה.');
     startTimer(db, me(res).id, String(req.params.id), pause);
     res.json({ running: runningTimers(db, me(res).id), task: taskFor(String(req.params.id), res) });

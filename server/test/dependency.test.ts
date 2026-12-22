@@ -33,8 +33,8 @@ describe('תלות בין משימות', () => {
   it('מוסתרת מהאחראי עד שהקודמת הושלמה, ואז מופיעה עם התראה', async () => {
     const { ids, sent, m, a, b, mkTask, titles, patch } = await setup();
     const first = await mkTask(m, { title: 'אפיון', assigneeId: ids.a });
-    const second = await mkTask(m, { title: 'פיתוח', assigneeId: ids.b, dependsOnId: first.id });
-    expect(second.waitingFor).toMatchObject({ id: first.id, title: 'אפיון' });
+    const second = await mkTask(m, { title: 'פיתוח', assigneeId: ids.b, dependsOnIds: [first.id] });
+    expect(second.waitingFor).toMatchObject([{ id: first.id, title: 'אפיון' }]);
     // האחראי לא רואה, לא מקבל התראה ולא יכול לפעול; המנהל רואה
     expect(await titles(b)).toEqual([]);
     expect(await titles(m)).toEqual(['אפיון', 'פיתוח']);
@@ -60,7 +60,7 @@ describe('תלות בין משימות', () => {
   it('משימה פתוחה לכולם: לא מופיעה בלוח ואי אפשר לקחת אותה עד השחרור', async () => {
     const { ids, sent, m, a, b, mkTask, titles, patch } = await setup();
     const first = await mkTask(m, { title: 'ראשונה', assigneeId: ids.a });
-    const open = await mkTask(m, { title: 'פתוחה', open: true, dependsOnId: first.id });
+    const open = await mkTask(m, { title: 'פתוחה', open: true, dependsOnIds: [first.id] });
     expect(await titles(b)).toEqual([]);
     expect((await b.get('/api/dashboard/me')).body.unclaimedTasks).toBe(0);
     await b.post(`/api/tasks/${open.id}/claim`).send({}).expect(404);
@@ -73,8 +73,8 @@ describe('תלות בין משימות', () => {
   it('הקודמת נפתחה מחדש: משימה שלא התחילה חוזרת להמתין, משימה שהתחילה נשארת', async () => {
     const { ids, m, b, mkTask, titles, patch } = await setup();
     const first = await mkTask(m, { title: 'ראשונה', assigneeId: ids.a });
-    const s1 = await mkTask(m, { title: 'התחילה', assigneeId: ids.b, dependsOnId: first.id });
-    await mkTask(m, { title: 'לא התחילה', assigneeId: ids.b, dependsOnId: first.id });
+    const s1 = await mkTask(m, { title: 'התחילה', assigneeId: ids.b, dependsOnIds: [first.id] });
+    await mkTask(m, { title: 'לא התחילה', assigneeId: ids.b, dependsOnIds: [first.id] });
     await patch(m, first.id, { status: 'DONE' }).expect(200);
     await patch(b, s1.id, { status: 'DOING' }).expect(200);
     await patch(m, first.id, { status: 'DOING' }).expect(200);
@@ -85,28 +85,28 @@ describe('תלות בין משימות', () => {
   it('הסרת התלות משחררת; הוספת תלות למשימה שכבר בתהליך נדחית', async () => {
     const { ids, sent, m, b, mkTask, titles, patch } = await setup();
     const first = await mkTask(m, { title: 'ראשונה', assigneeId: ids.a });
-    const second = await mkTask(m, { title: 'שנייה', assigneeId: ids.b, dependsOnId: first.id });
-    await patch(m, second.id, { dependsOnId: null }).expect(200);
+    const second = await mkTask(m, { title: 'שנייה', assigneeId: ids.b, dependsOnIds: [first.id] });
+    await patch(m, second.id, { dependsOnIds: [] }).expect(200);
     expect(await titles(b)).toEqual(['שנייה']);
     expect(sent.filter(s => s.event === 'task:assigned' && s.payload.id === second.id)).toHaveLength(1);
     await patch(m, second.id, { status: 'DOING' }).expect(200);
-    await patch(m, second.id, { dependsOnId: first.id }).expect(409);
+    await patch(m, second.id, { dependsOnIds: [first.id] }).expect(409);
   });
 
   it('מעגל, תלות בעצמה, במשימת־אב או במשימה שלא רואים נדחים', async () => {
     const { db, ids, m, a, mkTask, patch } = await setup();
     const [x, y, z] = [await mkTask(m, { title: 'x' }), await mkTask(m, { title: 'y' }), await mkTask(m, { title: 'z' })];
-    await patch(m, x.id, { dependsOnId: x.id }).expect(400);
-    await patch(m, y.id, { dependsOnId: x.id }).expect(200);
-    await patch(m, z.id, { dependsOnId: y.id }).expect(200);
-    await patch(m, x.id, { dependsOnId: z.id }).expect(400);
-    await patch(m, x.id, { dependsOnId: 'nope' }).expect(400);
-    await a.post('/api/tasks').send({ title: 'q', dependsOnId: x.id }).expect(400); // לא גלויה לו
+    await patch(m, x.id, { dependsOnIds: [x.id] }).expect(400);
+    await patch(m, y.id, { dependsOnIds: [x.id] }).expect(200);
+    await patch(m, z.id, { dependsOnIds: [y.id] }).expect(200);
+    await patch(m, x.id, { dependsOnIds: [z.id] }).expect(400);
+    await patch(m, x.id, { dependsOnIds: ['nope'] }).expect(400);
+    await a.post('/api/tasks').send({ title: 'q', dependsOnIds: [x.id] }).expect(400); // לא גלויה לו
     // אב ותת־משימה: בשני הכיוונים
     const child = await mkTask(m, { title: 'ילד', assigneeId: ids.a });
     db.run('UPDATE tasks SET parent_id=? WHERE id=?', [x.id, child.id]);
-    await patch(m, child.id, { dependsOnId: x.id }).expect(400);
-    await patch(m, x.id, { dependsOnId: child.id }).expect(400);
+    await patch(m, child.id, { dependsOnIds: [x.id] }).expect(400);
+    await patch(m, x.id, { dependsOnIds: [child.id] }).expect(400);
   });
 
   it('תת־משימה ממתינה יחד עם משימת־האב', async () => {
@@ -115,7 +115,7 @@ describe('תלות בין משימות', () => {
     const parent = await mkTask(m, { title: 'אב', assigneeId: ids.a });
     const child = await mkTask(m, { title: 'ילד', assigneeId: ids.a });
     db.run('UPDATE tasks SET parent_id=? WHERE id=?', [parent.id, child.id]);
-    await patch(m, parent.id, { dependsOnId: first.id }).expect(200);
+    await patch(m, parent.id, { dependsOnIds: [first.id] }).expect(200);
     expect(await titles(a)).toEqual([]);
     await patch(m, first.id, { status: 'DONE' }).expect(200);
     expect(await titles(a)).toEqual(['אב', 'ילד']);
@@ -124,21 +124,50 @@ describe('תלות בין משימות', () => {
   it('עובד: היוצר רואה ויכול לבטל תלות; אחראי שלא יצר לא יכול לקבוע תלות', async () => {
     const { ids, m, a, b, mkTask, titles, patch } = await setup();
     const first = await mkTask(a, { title: 'ראשונה' });
-    const open = await mkTask(a, { title: 'פתוחה שלי', open: true, dependsOnId: first.id });
+    const open = await mkTask(a, { title: 'פתוחה שלי', open: true, dependsOnIds: [first.id] });
     expect(await titles(a)).toEqual(['פתוחה שלי', 'ראשונה']);
     expect(await titles(b)).toEqual([]);
-    await patch(a, open.id, { dependsOnId: null }).expect(200);
+    await patch(a, open.id, { dependsOnIds: [] }).expect(200);
     expect(await titles(b)).toEqual(['פתוחה שלי']);
     const given = await mkTask(m, { title: 'מהמנהל', assigneeId: ids.a });
-    await patch(a, given.id, { dependsOnId: first.id }).expect(403);
+    await patch(a, given.id, { dependsOnIds: [first.id] }).expect(403);
   });
 
   it('הודעה על משימה ממתינה לא נשלחת לאחראי שהיא מוסתרת ממנו', async () => {
     const { ids, sent, m, mkTask } = await setup();
     const first = await mkTask(m, { title: 'ראשונה' });
-    const t = await mkTask(m, { title: 'שנייה', assigneeId: ids.b, dependsOnId: first.id });
+    const t = await mkTask(m, { title: 'שנייה', assigneeId: ids.b, dependsOnIds: [first.id] });
     await m.post(`/api/tasks/${t.id}/comments`).send({ body: 'הערה' }).expect(201);
     await m.post(`/api/tasks/${t.id}/comments`).send({ body: 'שאלה', toId: ids.b }).expect(400);
     expect(sent.some(s => s.room === `user:${ids.b}`)).toBe(false);
+  });
+
+  it('תלות בכמה משימות: נפתחת רק כשכולן הושלמו', async () => {
+    const { ids, sent, m, a, b, mkTask, titles, patch } = await setup();
+    const t1 = await mkTask(m, { title: 'משימה 1', assigneeId: ids.a });
+    const t2 = await mkTask(m, { title: 'משימה 2', assigneeId: ids.a });
+    const t3 = await mkTask(m, { title: 'משימה 3', assigneeId: ids.b, dependsOnIds: [t1.id, t2.id, t1.id] });
+    expect(t3.waitingFor.map((x: any) => x.title)).toEqual(['משימה 1', 'משימה 2']);
+    await patch(a, t2.id, { status: 'DONE' }).expect(200);
+    expect(await titles(b)).toEqual([]);
+    expect(sent.some(s => s.room === `user:${ids.b}`)).toBe(false);
+    const mid = (await m.get(`/api/tasks/${t3.id}`).expect(200)).body;
+    expect(mid.waitingFor.map((x: any) => x.title)).toEqual(['משימה 1']);
+    expect(mid.dependsOn.map((x: any) => x.done)).toEqual([false, true]);
+    await patch(a, t1.id, { status: 'DONE' }).expect(200);
+    expect(await titles(b)).toEqual(['משימה 3']);
+    expect(sent.filter(s => s.room === `user:${ids.b}` && s.event === 'task:assigned')).toHaveLength(1);
+  });
+
+  it('הסרת אחת מכמה תלויות, ומעגל דרך התלות השנייה', async () => {
+    const { ids, m, b, mkTask, titles, patch } = await setup();
+    const [t1, t2] = [await mkTask(m, { title: '1' }), await mkTask(m, { title: '2' })];
+    const t3 = await mkTask(m, { title: '3', assigneeId: ids.b, dependsOnIds: [t1.id, t2.id] });
+    await patch(m, t2.id, { dependsOnIds: [t3.id] }).expect(400);
+    await patch(m, t1.id, { status: 'DONE' }).expect(200);
+    await patch(m, t3.id, { title: '3 מעודכנת' }).expect(200); // עריכה אחרת לא מוחקת תלויות
+    expect(await titles(b)).toEqual([]);
+    await patch(m, t3.id, { dependsOnIds: [t1.id] }).expect(200);
+    expect(await titles(b)).toEqual(['3 מעודכנת']);
   });
 });
