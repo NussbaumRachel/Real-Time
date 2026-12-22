@@ -14,6 +14,8 @@ import type { MediaRuntime } from './media/runtime';
 import { createMediaRouter, videoPermsForMe } from './media/routes';
 import { createShareRouter } from './media/share';
 import { createChatRouter, isChatMember } from './chat';
+import { createIdeasRouter } from './ideas';
+import type { IdeaSuggester } from './services/aiIdeas';
 import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf } from './services/clock';
 import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
@@ -43,6 +45,8 @@ export interface AppConfig {
   statusUpdater?: StatusUpdater | null;
   /** הצעת עובד מתאים למשימה בעזרת AI (גם היא דורשת ANTHROPIC_API_KEY) */
   assigner?: AssigneeSuggester | null;
+  /** הצעת רעיונות לעתיד הפרויקט בעזרת AI (גם היא דורשת ANTHROPIC_API_KEY) */
+  ideaSuggester?: IdeaSuggester | null;
   /** ספריית סרטונים. בלי runtime המודול לא נטען (למשל בבדיקות הישנות). */
   media?: MediaRuntime;
 }
@@ -754,8 +758,7 @@ export function createApp(cfg: AppConfig) {
     res.status(201).json(out);
   });
 
-  api.post('/tasks', (req, res) => {
-    const b = taskBody.parse(req.body);
+  const createTask = (b: z.infer<typeof taskBody>, res: Response) => {
     const isManager = me(res).role === 'MANAGER';
     const assignee = b.open || (isManager && b.assigneeId === null) ? null : isManager ? (b.assigneeId ?? me(res).id) : me(res).id;
     if (assignee && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
@@ -776,8 +779,9 @@ export function createApp(cfg: AppConfig) {
     if (out.waitingFor) emitTask('task:claimed', out);
     else if (out.open) emitTask('task:open', out);
     else if (assignee && assignee !== me(res).id) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
-    res.status(201).json(out);
-  });
+    return out;
+  };
+  api.post('/tasks', (req, res) => { res.status(201).json(createTask(taskBody.parse(req.body), res)); });
   api.patch('/tasks/:id', (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
     const u = me(res);
@@ -1020,6 +1024,19 @@ export function createApp(cfg: AppConfig) {
     keyGenerator: (_req, res) => (res as Response).locals.user.id,
     message: { error: 'יותר מדי בקשות פירוק. נסו שוב בעוד דקה.' },
   });
+  // ---------- רעיונות לעתיד בכרטיס הפרויקט ----------
+  api.use(createIdeasRouter({
+    db, io: () => cfg.io, me, visibleProject, audit, createTask, suggester: () => cfg.ideaSuggester,
+    // משימה ממתינה מוסתרת מהעובדים, ולכן לא נשלחת ל-AI בשמם: ההצעה עלולה לחשוף אותה
+    taskTitles: (projectId, u) => db.all('SELECT * FROM tasks WHERE project_id=? ORDER BY created_at DESC LIMIT 80', [projectId])
+      .filter(t => canSeeTask(t, u) || !blockersOf(t)).map(t => ({ title: t.title as string, done: t.status === 'DONE' })),
+    aiLimiter: rateLimit({
+      windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false,
+      keyGenerator: (_req, res) => (res as Response).locals.user.id,
+      message: { error: 'יותר מדי בקשות ל-AI. נסו שוב בעוד דקה.' },
+    }),
+  }));
+
   api.post('/tasks/:id/split/suggest', splitLimiter, async (req, res) => {
     const t = splittableTask(String(req.params.id), res);
     const { projectId } = z.object({ projectId: z.string().optional() }).parse(req.body ?? {});

@@ -14,6 +14,7 @@ import { autoCloseStaleTimers, closeDue } from './services/taskTimer';
 import { createClaudeSplitter } from './services/aiSplit';
 import { createClaudeStatusUpdater } from './services/aiStatus';
 import { createClaudeAssigneeSuggester } from './services/aiAssign';
+import { createClaudeIdeaSuggester } from './services/aiIdeas';
 import { mediaConfigFromEnv } from './media/config';
 import { createMediaRuntime } from './media/runtime';
 
@@ -38,11 +39,12 @@ async function main() {
   if (!splitter) console.log('ANTHROPIC_API_KEY לא הוגדר: פירוק משימות בעזרת AI כבוי.');
   const statusUpdater = process.env.ANTHROPIC_API_KEY ? createClaudeStatusUpdater() : null;
   const assigner = process.env.ANTHROPIC_API_KEY ? createClaudeAssigneeSuggester() : null;
+  const ideaSuggester = process.env.ANTHROPIC_API_KEY ? createClaudeIdeaSuggester() : null;
   // ספריית סרטונים: קבצים בדיסק תחת MEDIA_ROOT (ברירת מחדל DATA_DIR/media), מטא־נתונים במסד
   const mediaCfg = mediaConfigFromEnv(dataDir);
   const cfgRef: { io?: Server } = {};
   const media = createMediaRuntime(db, mediaCfg, { io: () => cfgRef.io });
-  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, uploadDir: path.join(dataDir, 'uploads'), statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, ideaSuggester, uploadDir: path.join(dataDir, 'uploads'), statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
   const app = createApp(cfg);
   const server = http.createServer(app);

@@ -6,6 +6,7 @@ import { useToast } from '../toast';
 import { ProjectFiles } from './Files';
 import type { Me } from '../App';
 import ProjectVideos from './media/ProjectVideos';
+import ProjectIdeas from './ProjectIdeas';
 
 /** פרויקטים ואפיון: ה-AI מפרק משימות לפי האפיון ששמור כאן. רק מנהל עורך; כל הצוות יכול לקרוא. */
 const SPEC_MAX = 100_000;
@@ -258,6 +259,8 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
                 {isM && p.aiStatus.enabled && !p.aiStatus.updating && <button className="btn sm gh" onClick={() => refreshStatus(p.id)}>🔄 עדכן עכשיו</button>}
               </p>
             </section>
+
+            {openIds.has(p.id) && <ProjectIdeas project={p} me={me} />}
 
             <section className="proj-sec">
               <h4>📄 אפיון <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווים` : 'אין אפיון'}</span></h4>

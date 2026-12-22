@@ -161,6 +161,12 @@ CREATE INDEX IF NOT EXISTS idx_comments_task ON task_comments(task_id, created_a
 CREATE TABLE IF NOT EXISTS projects(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+-- רעיונות לעתיד של פרויקט (לא משימות). source: MANUAL או AI. task_id מתמלא כשהרעיון הופך למשימה.
+CREATE TABLE IF NOT EXISTS project_ideas(
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, description TEXT,
+  priority INTEGER NOT NULL DEFAULT 2, source TEXT NOT NULL DEFAULT 'MANUAL', created_by_id TEXT NOT NULL REFERENCES employees(id),
+  created_at TEXT NOT NULL, task_id TEXT);
+CREATE INDEX IF NOT EXISTS idx_ideas_project ON project_ideas(project_id);
 -- קבצים מצורפים: לפרויקט (project_id), או להודעה בשיחה על משימה (task_id + comment_id; עד ששולחים את ההודעה comment_id ריק).
 -- התוכן נשמר בדיסק בשם ה-id של הרשומה, כדי שקובץ המסד לא יתנפח.
 CREATE TABLE IF NOT EXISTS attachments(
