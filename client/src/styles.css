@@ -396,3 +396,8 @@ input.num{width:90px}
 .file-preview{flex-basis:100%;width:100%;height:360px;border:1px solid var(--line,#d0d5dd);border-radius:8px;background:#fff}
 .chat-form .btns{margin-top:0;justify-content:flex-start}
 .notif-enable.on{color:var(--a);border-color:var(--a)}.notif-enable:disabled{opacity:.6;cursor:not-allowed}
+/* משימה שממתינה למשימה אחרת */
+.task.waiting{border-style:dashed;background:var(--p2)}
+.task.waiting .tag{background:var(--a2-c);color:var(--a2-d);overflow-wrap:anywhere}
+.waiting-note{background:var(--a2-c);color:var(--a2-d);border-radius:var(--rad);padding:10px 14px;margin-bottom:16px}
+.dep-select{max-width:220px}

@@ -128,6 +128,8 @@ function migrate(db: DB) {
     });
   }
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_seq ON tasks(seq)');
+  // תלות: המשימה מוסתרת מהעובדים עד שהמשימה הזו (depends_on_id) הושלמה
+  if (!names.has('depends_on_id')) db.run('ALTER TABLE tasks ADD COLUMN depends_on_id TEXT');
   // ספריית סרטונים: טבלאות media_* חדשות ועמודת הרשאות וידאו לעובדים
   migrateMedia(db, newId);
 }

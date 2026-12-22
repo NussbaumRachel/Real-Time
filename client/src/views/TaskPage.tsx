@@ -37,8 +37,11 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
   const { data: projects } = useLoad<any[]>(() => api('/projects'), []);
   const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
 
-  const canEdit = !!task && (isM || task.assigneeId === me.id);
-  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; doneNote: string; estimateH: string } | null>(null);
+  // משימה פתוחה שממתינה: אי אפשר לקחת אותה עדיין, ולכן מי שיצר אותה עורך אותה
+  const canEdit = !!task && (isM || task.assigneeId === me.id || (task.open && !!task.waitingFor && task.createdById === me.id));
+  const canDepend = !!task && canEdit && (isM || task.createdById === me.id);
+  const { data: allTasks } = useLoad<any[]>(() => api('/tasks'), [taskId]);
+  const [form, setForm] = useState<{ title: string; description: string; status: string; priority: number; dueDate: string; projectId: string; assigneeId: string; doneNote: string; estimateH: string; dependsOnId: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // הצעת עובד מה-AI (מנהל): מציגים הצעה ונימוק, והמנהל מחליט אם לבחור בה
   type Pick = { employeeId: string; name: string; reason: string };
@@ -58,13 +61,14 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
         title: task.title, description: task.description ?? '', status: task.status, priority: task.priority,
         dueDate: task.dueDate ?? '', projectId: task.projectId ?? '', assigneeId: task.assigneeId ?? OPEN, doneNote: task.doneNote ?? '',
         estimateH: task.estimateMin ? String(Math.round((task.estimateMin / 60) * 100) / 100) : '',
+        dependsOnId: task.dependsOn?.id ?? '',
       });
     }
   }, [task, form]);
   const dirty = !!task && !!form && (
     form.title !== task.title || form.description !== (task.description ?? '') || form.status !== task.status || form.priority !== task.priority ||
     form.dueDate !== (task.dueDate ?? '') || form.projectId !== (task.projectId ?? '') || form.assigneeId !== (task.assigneeId ?? OPEN) ||
-    form.doneNote !== (task.doneNote ?? '') ||
+    form.doneNote !== (task.doneNote ?? '') || form.dependsOnId !== (task.dependsOn?.id ?? '') ||
     estimateOf(form.estimateH) !== (task.estimateMin ?? null)
   );
 
@@ -78,6 +82,7 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
         dueDate: form.dueDate || null, projectId: form.projectId || null, estimateMin: estimateOf(form.estimateH),
         doneNote: form.doneNote.trim() || null,
       };
+      if (canDepend) body.dependsOnId = form.dependsOnId || null;
       if (isM) body.assigneeId = form.assigneeId === OPEN ? null : form.assigneeId;
       const out = await api(`/tasks/${taskId}`, { method: 'PATCH', body });
       setTask(out);
@@ -144,6 +149,8 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
 
   const set = (patch: Partial<NonNullable<typeof form>>) => setForm(f => ({ ...f!, ...patch }));
   const activeProjects = projects?.filter(p => p.active || p.id === task.projectId) ?? [];
+  // אפשר לבחור משימה שעוד לא הושלמה; התלות הנוכחית מוצגת תמיד
+  const depOptions = (allTasks ?? []).filter(t => t.id !== taskId && t.id !== task.parentId && t.status !== 'DONE' && t.id !== task.dependsOn?.id);
   const people = isM ? (emps?.filter(e => e.active) ?? []) : [];
 
   return (
@@ -155,6 +162,10 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
         {task.createdByName && ` · הועלתה על ידי ${task.createdByName}`}
         {task.trackedSec > 0 && ` · ⏱ ${fmtHMS(task.trackedSec)} הושקעו`}
       </p>
+
+      {task.waitingFor && (
+        <p className="waiting-note" role="status">⏳ ממתינה לסיום <b>{task.waitingFor.code && `${task.waitingFor.code} · `}{task.waitingFor.title}</b>. עד אז היא מוסתרת מהעובדים ואי אפשר להתחיל בה.</p>
+      )}
 
       <div className="task-page">
         <form className="card" onSubmit={save}>
@@ -192,6 +203,18 @@ export default function TaskPage({ me, taskId, onBack, onChanged, onOpenTask }: 
                 {task.trackedSec > task.estimateMin * 60 && ` · חריגה של ${fmtMin(task.trackedSec / 60 - task.estimateMin)}`}
               </p>
             )}
+            {canDepend
+              ? (
+                <label>תלויה במשימה
+                  <select value={form.dependsOnId} onChange={e => set({ dependsOnId: e.target.value })}>
+                    <option value="">לא תלויה</option>
+                    {task.dependsOn && <option value={task.dependsOn.id}>{task.dependsOn.code && `${task.dependsOn.code} · `}{task.dependsOn.title}{task.dependsOn.done && ' ✔ הושלמה'}</option>}
+                    {depOptions.map(t => <option key={t.id} value={t.id}>{t.code && `${t.code} · `}{t.title}</option>)}
+                  </select>
+                  <small className="muted">המשימה תופיע לעובדים רק כשהמשימה שנבחרה תושלם.</small>
+                </label>
+              )
+              : task.dependsOn && <p className="muted">🔗 באה אחרי: {task.dependsOn.code && `${task.dependsOn.code} · `}{task.dependsOn.title}{task.dependsOn.done && ' ✔'}</p>}
             <div className="row2">
               <label>פרויקט
                 <select value={form.projectId} onChange={e => set({ projectId: e.target.value })}>

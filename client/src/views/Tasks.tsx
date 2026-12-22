@@ -48,6 +48,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   const [splitting, setSplitting] = useState<any>(null);
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
+  const [dependsOn, setDependsOn] = useState(''); // המשימה החדשה תופיע רק אחרי שהמשימה הזו תושלם
   const [prio, setPrio] = useState(2);
   const [target, setTarget] = useState<string>(me.id); // למי המשימה: אני, עובד אחר (מנהל) או פתוחה לכולם
   const [who, setWho] = useState<string>(ALL); // סינון הקנבן לפי עובד (מנהל)
@@ -101,9 +102,9 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
     e.preventDefault();
     const open = target === OPEN;
     run(async () => {
-      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined, projectId: projectId || null } });
-      setTitle(''); setDue('');
-    }, open ? 'המשימה נוספה ללוח הפתוח' : undefined);
+      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined, projectId: projectId || null, dependsOnId: dependsOn || null } });
+      setTitle(''); setDue(''); setDependsOn('');
+    }, dependsOn ? 'המשימה נוספה, ותופיע לעובדים כשהמשימה הקודמת תושלם' : open ? 'המשימה נוספה ללוח הפתוח' : undefined);
   };
   const move = (t: any, dir: number) => {
     const i = COLS.findIndex(c => c[0] === t.status) + dir;
@@ -193,8 +194,10 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
   if (error) return <p className="err-msg" role="alert">{error}</p>;
   const day = today();
   const shown = tasks?.filter(t => matches(t, f, day)) ?? [];
-  const open = shown.filter(t => t.open && t.status !== 'DONE');
-  const mine = shown.filter(t => !t.open && (who === ALL || t.assigneeId === who));
+  // ממתינות למשימה אחרת: השרת שולח אותן רק למנהל ולמי שיצר אותן
+  const waiting = shown.filter(t => t.waitingFor && (who === ALL || t.assigneeId === who));
+  const open = shown.filter(t => t.open && t.status !== 'DONE' && !t.waitingFor);
+  const mine = shown.filter(t => !t.open && !t.waitingFor && (who === ALL || t.assigneeId === who));
   const total = tasks?.filter(t => !(t.open && t.status === 'DONE')).length ?? 0;
 
   // בעברית (RTL) "ימינה" הוא קדימה בתהליך
@@ -221,6 +224,14 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
             {isM && activeEmps.filter(e => e.id !== me.id).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
           </select>
         </label>
+        {(tasks?.some(t => t.status !== 'DONE') ?? false) && (
+          <label>תלויה במשימה
+            <select className="dep-select" value={dependsOn} onChange={e => setDependsOn(e.target.value)} title="המשימה החדשה תופיע לעובדים רק כשהמשימה שתיבחר תושלם">
+              <option value="">לא תלויה</option>
+              {tasks!.filter(t => t.status !== 'DONE').map(t => <option key={t.id} value={t.id}>{t.code && `${t.code} · `}{t.title}</option>)}
+            </select>
+          </label>
+        )}
         <button className="btn sm">הוספה</button>
       </form>
 
@@ -263,7 +274,7 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
         </div>
         {filtering && (
           <div className="row start" aria-live="polite">
-            <span className="muted">מוצגות {open.length + mine.length} מתוך {total} משימות</span>
+            <span className="muted">מוצגות {open.length + mine.length + waiting.length} מתוך {total} משימות</span>
             <button className="btn sm gh" onClick={() => { setF(NO_FILTERS); setWho(ALL); }}>✕ ניקוי סינון</button>
           </div>
         )}
@@ -291,6 +302,27 @@ export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: 
           ))}
         </div>
       </div>
+
+      {waiting.length > 0 && (
+        <div className="card">
+          <h3>⏳ ממתינות למשימה אחרת ({waiting.length})</h3>
+          <p className="muted">העובדים לא רואים את המשימות האלה. כל משימה תופיע אצלם אוטומטית כשהמשימה שהיא תלויה בה תושלם.</p>
+          <div className="open-grid">
+            {waiting.map(t => (
+              <div key={t.id} className="task clickable waiting" onClick={e => openCard(e, t)}>
+                <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.code && <span className="muted task-code">{t.code} </span>}{t.title}</button>
+                <div className="row start"><span className="tag">⏳ אחרי: {t.waitingFor.code && `${t.waitingFor.code} · `}{t.waitingFor.title}</span></div>
+                {meta(t)}
+                <div className="row">
+                  <span>{t.open ? '🙋 פתוחה לכולם' : t.assigneeName} · {PRIO[t.priority]}</span>
+                  {dueTag(t)}
+                </div>
+                {isM && <div className="row">{assignSelect(t)}</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="kan">
         {COLS.map(([st, label]) => (
