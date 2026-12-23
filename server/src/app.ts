@@ -15,6 +15,7 @@ import { createMediaRouter, videoPermsForMe } from './media/routes';
 import { createShareRouter } from './media/share';
 import { createChatRouter, isChatMember } from './chat';
 import { createIdeasRouter } from './ideas';
+import { createAccessTokensRouter, findToken, tokenMayAccess } from './accessTokens';
 import type { IdeaSuggester } from './services/aiIdeas';
 import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf } from './services/clock';
 import { computePay } from './services/payroll';
@@ -100,6 +101,8 @@ export function createApp(cfg: AppConfig) {
 
   // ---------- אימות והרשאות ----------
   const auth = (req: Request, res: Response, next: NextFunction) => {
+    // כלי חיצוני עם מפתח גישה. בקשה עם Authorization לעולם לא נופלת בחזרה לעוגייה.
+    if (req.headers.authorization !== undefined) return tokenAuth(req, res, next);
     try {
       const p = jwt.verify(req.cookies?.token ?? '', cfg.jwtSecret) as { sub: string };
       const e = db.get('SELECT id,role,name,active FROM employees WHERE id=?', [p.sub]);
@@ -109,6 +112,20 @@ export function createApp(cfg: AppConfig) {
     } catch {
       next(new HttpError(401, 'יש להתחבר למערכת.'));
     }
+  };
+  const tokenAuth = (req: Request, res: Response, next: NextFunction) => {
+    const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1];
+    const found = token ? findToken(db, token) : undefined;
+    const e = found && db.get('SELECT id,role,name,active FROM employees WHERE id=?', [found.employeeId]);
+    if (!found || !e?.active) return next(new HttpError(401, 'מפתח הגישה לא תקין או שבוטל.'));
+    if (!tokenMayAccess(req.method, req.path)) return next(new HttpError(403, 'הפעולה הזו לא זמינה דרך מפתח גישה.'));
+    res.locals.user = { id: e.id, role: e.role, name: e.name } as User;
+    // כל כתיבה דרך מפתח נרשמת ביומן, כדי שאפשר יהיה להבחין בין מה שעשה העובד לבין מה שעשה הכלי בשמו
+    if (req.method !== 'GET') {
+      const action = `${req.method} ${req.path}`;
+      res.on('finish', () => { if (res.statusCode < 400) audit(e.id, 'access_token', found.id, action); });
+    }
+    next();
   };
   const manager = (_req: Request, res: Response, next: NextFunction) =>
     res.locals.user.role === 'MANAGER' ? next() : next(new HttpError(403, 'אין לך הרשאה לפעולה זו.'));
@@ -147,6 +164,7 @@ export function createApp(cfg: AppConfig) {
     const e = db.get('SELECT * FROM employees WHERE id=?', [me(res).id])!;
     res.json({ ...publicEmployee(e), clock: clockState(me(res).id), videoPerms: cfg.media ? videoPermsForMe(e) : [] });
   });
+  api.use('/access-tokens', createAccessTokensRouter(db, audit));
   const media = cfg.media ? createMediaRouter(cfg.media, audit) : null;
   if (media) api.use('/media', media.router);
 
@@ -1467,6 +1485,7 @@ export function createApp(cfg: AppConfig) {
       db.run(`UPDATE media_uploads SET state='CANCELLED' WHERE user_id=? AND state='OPEN'`, [e.id]);
       // חברות בשיחות צ'אט שלא כתב בהן (לפי הבדיקה למעלה אין לו הודעות)
       db.run('DELETE FROM chat_members WHERE employee_id=?', [e.id]);
+      db.run('DELETE FROM access_tokens WHERE employee_id=?', [e.id]);
       db.run('DELETE FROM employees WHERE id=?', [e.id]);
     });
     audit(me(res).id, 'employee', e.id, 'delete', publicEmployee(e));

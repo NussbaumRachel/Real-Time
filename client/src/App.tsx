@@ -15,6 +15,7 @@ import Team from './views/Team';
 import AttendanceLog from './views/AttendanceLog';
 import Payroll from './views/Payroll';
 import Admin from './views/Admin';
+import ClaudeConnect from './views/ClaudeConnect';
 import Library from './views/media/Library';
 import Chat from './views/Chat';
 import { isViewingChat, type ChatMessage } from './chatState';
@@ -35,6 +36,7 @@ const TABS = [
   { id: 'task-time', label: 'זמן משימות', icon: 'timer', all: true },
   { id: 'requests', label: 'בקשות', icon: 'event_note', all: true },
   { id: 'videos', label: 'ספריית סרטונים', icon: 'video_library', all: true },
+  { id: 'claude', label: 'חיבור ל-Claude', icon: 'key', all: true },
   { id: 'team', label: 'דשבורד צוות', icon: 'groups', all: false },
   { id: 'attendance-log', label: 'רישומי נוכחות', icon: 'fact_check', all: false },
   { id: 'payroll', label: 'שכר', icon: 'payments', all: false },
@@ -241,7 +243,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   useSocketEvent('video:mention', useCallback((p: any) => { notify(`🎬 ${p.authorName} הזכיר/ה אותך בסרטון "${p.videoTitle}"`); }, [notify]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { alertUser(p.message, { err: true, tag: 'shift:autoclosed', target: { tab: 'requests' } }); bump(); }, [alertUser, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, 'attendance-log': AttendanceLog, payroll: Payroll, admin: Admin, videos: Library }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, 'attendance-log': AttendanceLog, payroll: Payroll, admin: Admin, claude: ClaudeConnect, videos: Library }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
   return (
     <>
       <aside>
