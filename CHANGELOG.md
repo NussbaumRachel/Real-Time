@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] — Claude connector
+
+### Added
+- **חיבור ל-Claude**: מחבר MCP (`mcp/`) שמאפשר ל-Claude לראות משימות ופרויקטים, להוסיף ולעדכן משימות ולכתוב תגובות. הוראות ב-`mcp/README.md`.
+- לשונית "חיבור ל-Claude": יצירה וביטול של מפתחות גישה אישיים. מפתח פועל בהרשאות של בעליו, ורק בנתיבים שברשימת ההיתר ב-`server/src/accessTokens.ts`. כל כתיבה דרכו נרשמת ביומן הביקורת.
+- מסד: טבלת `access_tokens` (נוצרת אוטומטית).
+
 ## [Unreleased] — project ideas
 
 ### Added

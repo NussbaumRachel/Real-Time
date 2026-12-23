@@ -193,6 +193,10 @@ CREATE TABLE IF NOT EXISTS requests(
   payload TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'PENDING', decided_by_id TEXT, decided_at TEXT, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS payroll_periods(month TEXT PRIMARY KEY, locked_at TEXT, locked_by_id TEXT);
 CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+-- מפתחות גישה אישיים לכלים חיצוניים (Claude). נשמר רק גיבוב SHA-256, אף פעם לא המפתח עצמו.
+CREATE TABLE IF NOT EXISTS access_tokens(
+  id TEXT PRIMARY KEY, employee_id TEXT NOT NULL REFERENCES employees(id), name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL, last_used_at TEXT, revoked_at TEXT);
 CREATE TABLE IF NOT EXISTS audit_log(
   id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT NOT NULL, action TEXT NOT NULL,
   before TEXT, after TEXT, created_at TEXT NOT NULL);

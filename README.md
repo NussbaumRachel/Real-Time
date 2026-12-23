@@ -24,6 +24,9 @@ cd ../server && NODE_ENV=production npm start   # השרת מגיש גם את ה
 משתני סביבה: `PORT`, `DATA_DIR` (ברירת מחדל server/data), `JWT_SECRET`.
 בייצור יש להריץ מאחורי HTTPS (העוגייה מסומנת `secure`).
 
+## חיבור Claude למשימות
+ראו [mcp/README.md](mcp/README.md).
+
 ## בדיקות
 `cd server && npm test` (34 בדיקות: מכונת מצבים, הרשאות, שכר, תיקונים, נעילה, לוח עברי).
 
