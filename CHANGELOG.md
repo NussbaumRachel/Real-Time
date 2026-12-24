@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] — Claude task timers
+
+### Added
+- **שעוני משימות דרך Claude**: כלים חדשים במחבר, `start_timer`, ‏`stop_timer` ו-`list_running_timers`. הפעלה לא משהה שעונים אחרים, ומעבירה משימה שעוד לא התחילה ל"בתהליך". ‏`get_task` מציג גם את הזמן שנמדד ואם השעון רץ.
+
+### Changed
+- רשימת ההיתר של מפתחות הגישה כוללת עכשיו גם `GET /api/task-timers`, ‏`POST /api/tasks/:id/timer/start` ו-`POST /api/tasks/:id/timer/stop`, רק על השעונים של בעל המפתח. הפעלה ועצירה נרשמות ביומן הביקורת. ‏`POST /api/task-timers/decide`, שעון הנוכחות וכל השאר נשארים חסומים.
+
 ## [Unreleased] — tasks screen redesign
 
 ### Added

@@ -64,6 +64,8 @@ const full = t => ({
   ...brief(t), description: t.description, doneNote: t.doneNote, estimateMinutes: t.estimateMin, createdBy: t.createdByName, createdAt: t.createdAt,
   parent: t.parentTitle, subtasks: t.subtasks, checklist: t.checks.map(c => ({ title: c.title, done: c.done })), dependsOn: t.dependsOn.map(d => ({ code: d.code, title: d.title, done: d.done })),
 });
+/** trackedSec הוא של כל העובדים במשימה. myRunningSince הוא רק השעון של בעל המפתח. */
+const timing = t => ({ trackedMinutes: Math.round(t.trackedSec / 60), timerRunning: !!t.myRunningSince, ...(t.myRunningSince && { timerRunningSince: t.myRunningSince }) });
 
 // ---------- הכלים ----------
 const server = new McpServer({ name: 'real-time', version: '1.0.0' }, {
@@ -100,10 +102,10 @@ tool('list_tasks', 'List the tasks the user can see. Done tasks are hidden unles
     (!q || `${t.title} ${t.description ?? ''}`.toLowerCase().includes(q)));
   return { total: hits.length, tasks: hits.slice(0, 100).map(brief) };
 });
-tool('get_task', 'Full details of one task, including its comments.', { code }, true, async a => {
+tool('get_task', 'Full details of one task, including its comments, the time tracked on it (by everyone) and whether the user\'s own timer is running on it.', { code }, true, async a => {
   const t = await findTask(a.code);
   const comments = await api(`/tasks/${t.id}/comments`);
-  return { ...full(t), comments: comments.map(c => ({ author: c.authorName, to: c.toName ?? undefined, body: c.body, at: c.createdAt })) };
+  return { ...full(t), ...timing(t), comments: comments.map(c => ({ author: c.authorName, to: c.toName ?? undefined, body: c.body, at: c.createdAt })) };
 });
 tool('list_projects', 'List the projects and their progress.', {}, true, async () =>
   (await api('/projects')).map(p => ({ name: p.name, active: p.active, targetDate: p.targetDate, progress: p.progress })));
@@ -131,6 +133,21 @@ tool('add_comment', 'Add a comment to a task. People involved in the task are no
   const t = await findTask(a.code);
   const c = await api(`/tasks/${t.id}/comments`, { method: 'POST', body: { body: a.body } });
   return { code: t.code, comment: c.body, at: c.createdAt };
+});
+tool('start_timer', 'Start the user\'s timer on a task, when work on it begins. Only on a task assigned to the user. A TODO task moves to DOING. ' +
+  'Other running timers are not paused: timers of one person that run in parallel share the time equally between them. Marking the task DONE stops its timers.', { code }, false, async a => {
+  const t = await findTask(a.code);
+  const r = await api(`/tasks/${t.id}/timer/start`, { method: 'POST' });
+  return { code: t.code, title: t.title, status: r.task.status, ...timing(r.task), runningTimers: r.running.length };
+});
+tool('stop_timer', 'Stop the user\'s timer on a task, when work on it ends or pauses. The task status does not change. Not needed after marking the task DONE, which already stops its timers.', { code }, false, async a => {
+  const t = await findTask(a.code);
+  const r = await api(`/tasks/${t.id}/timer/stop`, { method: 'POST' });
+  return { code: t.code, title: t.title, status: r.task.status, ...timing(r.task), runningTimers: r.running.length };
+});
+tool('list_running_timers', 'List the user\'s own task timers that are running now. Parallel timers share the time equally between them.', {}, true, async () => {
+  const [{ running }, tasks] = await Promise.all([api('/task-timers'), api('/tasks')]);
+  return running.map(r => ({ code: tasks.find(t => t.id === r.taskId)?.code ?? null, title: r.title, startedAt: r.startAt, ...(r.autoStopAt && { stopsAt: r.autoStopAt }) }));
 });
 
 await server.connect(new StdioServerTransport());

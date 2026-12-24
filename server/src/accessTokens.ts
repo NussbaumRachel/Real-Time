@@ -15,6 +15,8 @@ const hash = (token: string) => crypto.createHash('sha256').update(token).digest
 /**
  * רשימת היתר: כל מה שלא מופיע כאן חסום, גם למנהל, וגם נתיב שיתווסף בעתיד.
  * בכוונה אין כאן ‎/me ו-‎/employees (כוללים תעריף שכר), שעון נוכחות, דוחות, שכר, הגדרות, מחיקות וניהול המפתחות עצמם.
+ * שעוני משימות: רק הצגת השעונים של בעל המפתח, הפעלה ועצירה. הם נפרדים משעון הנוכחות ולא משפיעים על השכר.
+ * ‎/task-timers/decide (החלטות ביציאה להפסקה ובסיום יום) נשאר חסום.
  */
 const ALLOWED: [method: string, path: RegExp][] = [
   ['GET', /^\/tasks$/],
@@ -25,6 +27,9 @@ const ALLOWED: [method: string, path: RegExp][] = [
   ['POST', /^\/tasks$/],
   ['PATCH', /^\/tasks\/[^/]+$/],
   ['POST', /^\/tasks\/[^/]+\/comments$/],
+  ['GET', /^\/task-timers$/],
+  ['POST', /^\/tasks\/[^/]+\/timer\/start$/],
+  ['POST', /^\/tasks\/[^/]+\/timer\/stop$/],
 ];
 export const tokenMayAccess = (method: string, path: string) => ALLOWED.some(([m, re]) => m === method && re.test(path));
 
