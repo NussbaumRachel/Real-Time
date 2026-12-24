@@ -224,6 +224,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const loadUnread = useCallback(() => { api<{ total: number }>('/chat/unread').then(r => setChatUnread(r.total)).catch(() => {}); }, []);
   useEffect(loadUnread, [loadUnread]);
   useSocketEvent('chat:read', loadUnread);
+  useSocketEvent('chat:conversation', loadUnread); // למשל שיחה שנמחקה עם הודעות שלא נקראו
   useSocketEvent('chat:message', useCallback((m: ChatMessage) => {
     loadUnread();
     // לא מתריעים על הודעה שלי, על הודעת מערכת, או על שיחה שהמשתמש מסתכל עליה עכשיו

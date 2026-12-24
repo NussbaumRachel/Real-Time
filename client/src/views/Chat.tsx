@@ -43,8 +43,8 @@ function Linkify({ text }: { text: string }) {
 }
 
 /** תמונות מוצגות כתמונה ממוזערת; שאר הקבצים כרשימה עם פתיחה והורדה */
-function MessageFiles({ files }: { files: Attachment[] }) {
-  if (!files.length) return null;
+function MessageFiles({ files, deleted, onRemove }: { files: Attachment[]; deleted: number; onRemove?: (f: Attachment) => void }) {
+  if (!files.length && !deleted) return null;
   const images = files.filter(f => isImage(f.name));
   const others = files.filter(f => !isImage(f.name));
   return (
@@ -52,13 +52,23 @@ function MessageFiles({ files }: { files: Attachment[] }) {
       {images.length > 0 && (
         <div className="cm-images">
           {images.map(f => (
-            <a key={f.id} href={`/api/attachments/${f.id}`} target="_blank" rel="noopener noreferrer" title={`${f.name} · ${fmtSize(f.size)}`}>
-              <img src={`/api/attachments/${f.id}`} alt={f.name} loading="lazy" />
-            </a>
+            <span key={f.id} className="cm-image">
+              <a href={`/api/attachments/${f.id}`} target="_blank" rel="noopener noreferrer" title={`${f.name} · ${fmtSize(f.size)}`}>
+                <img src={`/api/attachments/${f.id}`} alt={f.name} loading="lazy" />
+              </a>
+              {onRemove && (
+                <button type="button" className="cm-image-del" onClick={() => onRemove(f)} title="מחיקת התמונה" aria-label={`מחיקת ${f.name}`}>
+                  <span className="material-symbols-outlined" aria-hidden>delete</span>
+                </button>
+              )}
+            </span>
           ))}
         </div>
       )}
-      <FileList files={others} />
+      <FileList files={others} onRemove={onRemove} />
+      {deleted > 0 && (
+        <small className="cm-deleted muted"><span className="material-symbols-outlined" aria-hidden>block</span>{deleted === 1 ? 'קובץ נמחק' : `${deleted} קבצים נמחקו`}</small>
+      )}
     </>
   );
 }
@@ -80,7 +90,13 @@ export default function Chat({ me, focusChatId, onFocusHandled }: { me: Me; focu
   // כל שינוי בצ'אט מרענן את הרשימה (מעט עובדים ושיחות, כך שזה זול ופשוט יותר מעדכון ידני)
   const refresh = useCallback(() => reload(), [reload]);
   useSocketEvent('chat:message', refresh);
-  useSocketEvent('chat:conversation', refresh);
+  useSocketEvent('chat:conversation', useCallback((e: { id: string; deletedBy?: string; name?: string }) => {
+    reload();
+    if (!e.deletedBy) return;
+    setActiveId(id => (id === e.id ? null : id));
+    if (e.deletedBy !== me.id) notify(`הקבוצה "${e.name}" נמחקה`);
+  }, [reload, me.id, notify]));
+  useSocketEvent('chat:message-updated', refresh);
   useSocketEvent('chat:read', refresh);
 
   // שיחה שעוד לא הופיעה ברשימה (למשל נפתחה מהתראה רגע לפני הרענון) תוצג ברגע שהרשימה תתעדכן
@@ -117,7 +133,7 @@ export default function Chat({ me, focusChatId, onFocusHandled }: { me: Me; focu
                   <span className="conv-prev">
                     <span className="muted">
                       {c.lastMessage
-                        ? `${c.lastMessage.kind === 'TEXT' && c.kind === 'GROUP' ? `${c.lastMessage.authorId === me.id ? 'אני' : c.lastMessage.authorName}: ` : c.lastMessage.authorId === me.id && c.lastMessage.kind === 'TEXT' ? 'אני: ' : ''}${c.lastMessage.body || (c.lastMessage.files ? '📎 קובץ מצורף' : '')}`
+                        ? `${c.lastMessage.kind === 'TEXT' && c.kind === 'GROUP' ? `${c.lastMessage.authorId === me.id ? 'אני' : c.lastMessage.authorName}: ` : c.lastMessage.authorId === me.id && c.lastMessage.kind === 'TEXT' ? 'אני: ' : ''}${c.lastMessage.body || (c.lastMessage.files ? '📎 קובץ מצורף' : c.lastMessage.deletedFiles ? '🚫 קובץ נמחק' : '')}`
                         : c.kind === 'GROUP' ? `${c.members.length} משתתפים` : 'שיחה חדשה'}
                     </span>
                     {c.unread > 0 && <span className="badge" aria-label={`${c.unread} הודעות שלא נקראו`}>{c.unread}</span>}
@@ -181,6 +197,28 @@ function Conversation({ me, conv, onBack, onChanged }: { me: Me; conv: ChatConve
     setMsgs(l => (l && !l.some(x => x.id === m.id) ? [...l, m] : l));
     if (m.authorId !== me.id) markRead();
   }, [conv.id, me.id, markRead]));
+
+  // קובץ נמחק מהודעה (על ידי או על ידי מישהו אחר)
+  const replaceMsg = useCallback((m: ChatMessage) => {
+    stick.current = false;
+    setMsgs(l => l && l.map(x => (x.id === m.id ? m : x)));
+  }, []);
+  useSocketEvent('chat:message-updated', replaceMsg);
+  const removeFile = async (f: Attachment) => {
+    if (!window.confirm(`למחוק את "${f.name}"? הקובץ יימחק לכל המשתתפים, ואי אפשר לשחזר אותו.`)) return;
+    try { replaceMsg(await api<ChatMessage>(`/chat/conversations/${conv.id}/attachments/${f.id}`, { method: 'DELETE' })); notify('הקובץ נמחק'); onChanged(); }
+    catch (e: any) { notify(e.message, true); }
+  };
+  // קבוצה: היוצר או מנהל מוחק לכולם (אחרים יכולים לעזוב). שיחה אישית: כל צד מוחק רק אצלו.
+  const isManager = me.role === 'MANAGER';
+  const canDelete = conv.kind === 'DM' || conv.createdBy === me.id || isManager;
+  const removeConversation = async () => {
+    if (!window.confirm(conv.kind === 'GROUP'
+      ? `למחוק את הקבוצה "${conv.name}"? כל ההודעות והקבצים יימחקו לכל המשתתפים, ואי אפשר לשחזר אותם.`
+      : `למחוק את השיחה עם ${conv.name}? היא תימחק רק אצלך, ואי אפשר לשחזר אותה. אצל הצד השני היא תישאר.`)) return;
+    try { await api(`/chat/conversations/${conv.id}`, { method: 'DELETE' }); notify('השיחה נמחקה'); onBack(); onChanged(); }
+    catch (e: any) { notify(e.message, true); }
+  };
 
   useLayoutEffect(() => {
     const el = logRef.current;
@@ -276,6 +314,9 @@ function Conversation({ me, conv, onBack, onChanged }: { me: Me; conv: ChatConve
         {conv.kind === 'GROUP' && (
           <button className="btn sm gh" onClick={() => setInfoOpen(true)} title="פרטי הקבוצה" aria-label="פרטי הקבוצה"><span className="material-symbols-outlined" aria-hidden>group</span><span className="lbl">פרטי הקבוצה</span></button>
         )}
+        {canDelete && (
+          <button className="btn sm gh dn" onClick={removeConversation} title="מחיקת השיחה" aria-label="מחיקת השיחה"><span className="material-symbols-outlined" aria-hidden>delete</span><span className="lbl">מחיקה</span></button>
+        )}
       </header>
 
       <div className="chat-log2" ref={logRef} role="log" aria-live="polite">
@@ -305,7 +346,7 @@ function Conversation({ me, conv, onBack, onChanged }: { me: Me; conv: ChatConve
                       </div>
                     )}
                     {m.body && <p><Linkify text={m.body} /></p>}
-                    <MessageFiles files={m.attachments} />
+                    <MessageFiles files={m.attachments} deleted={m.deletedFiles} onRemove={mine || isManager ? removeFile : undefined} />
                   </div>
                 )}
             </div>
