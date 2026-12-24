@@ -170,3 +170,85 @@ describe('צ\'אט: קבוצות', () => {
     await m.delete(`/api/employees/${ids.a}`).expect(409);
   });
 });
+
+describe('צ\'אט: מחיקה', () => {
+  const send = async (agent: any, id: string, body: string, names: string[] = []) => {
+    const files = [];
+    for (const n of names) files.push((await upload(agent, `/api/chat/conversations/${id}/attachments`, n).expect(201)).body.id);
+    return (await agent.post(`/api/chat/conversations/${id}/messages`).send({ body, attachmentIds: files }).expect(201)).body;
+  };
+
+  it('קבוצה: רק היוצר או מנהל שחבר בה מוחק, והכול נמחק לכולם', async () => {
+    const { db, ids, sent, login } = await setup();
+    const [a, b, c, m] = [await login('a@test.com'), await login('b@test.com'), await login('c@test.com'), await login('m@test.com')];
+    const mk = async (name: string, memberIds: string[]) => (await a.post('/api/chat/conversations').send({ kind: 'GROUP', name, memberIds }).expect(201)).body.id as string;
+    const keep = await mk('נשארת', [ids.b]);
+    const kept = await send(b, keep, 'לא נוגעים', ['keep.pdf']);
+    const g = await mk('למחיקה', [ids.b]);
+    const msg = await send(b, g, 'הודעה', ['doc.pdf']);
+
+    await b.delete(`/api/chat/conversations/${g}`).expect(403);
+    await c.delete(`/api/chat/conversations/${g}`).expect(404);
+    await m.delete(`/api/chat/conversations/${g}`).expect(404); // מנהל שאינו חבר לא יודע שהיא קיימת
+    sent.length = 0;
+    await a.delete(`/api/chat/conversations/${g}`).expect(204);
+    expect(sent.map(s => [s.room, s.event, s.payload.deletedBy]).sort()).toEqual([ids.a, ids.b].map(i => [`user:${i}`, 'chat:conversation', ids.a]).sort());
+    await b.get(`/api/chat/conversations/${g}/messages`).expect(404);
+    await b.get(`/api/attachments/${msg.attachments[0].id}`).expect(404);
+    for (const [t, col] of [['chat_messages', 'conversation_id'], ['chat_members', 'conversation_id'], ['attachments', 'chat_id'], ['chat_conversations', 'id']])
+      expect(db.get(`SELECT COUNT(*) n FROM ${t} WHERE ${col}=?`, [g])!.n).toBe(0);
+    // קבוצה אחרת לא נפגעה
+    await a.get(`/api/attachments/${kept.attachments[0].id}`).expect(200);
+    expect((await b.get('/api/chat/unread').expect(200)).body.total).toBe(0);
+
+    const g2 = await mk('עם מנהל', [ids.b, ids.m]);
+    await m.delete(`/api/chat/conversations/${g2}`).expect(204);
+  });
+
+  it('שיחה אישית נמחקת רק אצל המוחק, וחוזרת בלי ההיסטוריה', async () => {
+    const { ids, login } = await setup();
+    const a = await login('a@test.com');
+    const b = await login('b@test.com');
+    const id = (await a.post('/api/chat/conversations').send({ kind: 'DM', userId: ids.b }).expect(201)).body.id;
+    await send(a, id, 'ישנה');
+    expect((await b.get('/api/chat/unread')).body.total).toBe(1);
+    await b.delete(`/api/chat/conversations/${id}`).expect(204);
+    expect((await b.get('/api/chat/conversations')).body).toHaveLength(0);
+    expect((await b.get('/api/chat/unread')).body.total).toBe(0);
+    expect((await a.get('/api/chat/conversations')).body[0].lastMessage.body).toBe('ישנה');
+    expect((await a.get(`/api/chat/conversations/${id}/messages`)).body.messages).toHaveLength(1);
+
+    // פתיחה מחדש מחזירה אותה ריקה
+    expect((await b.post('/api/chat/conversations').send({ kind: 'DM', userId: ids.a }).expect(200)).body).toMatchObject({ id, lastMessage: null });
+    expect((await b.get('/api/chat/conversations')).body).toHaveLength(1);
+    expect((await b.get(`/api/chat/conversations/${id}/messages`)).body.messages).toHaveLength(0);
+
+    // הודעה חדשה מחזירה אותה לרשימה, בלי הישנות
+    await b.delete(`/api/chat/conversations/${id}`).expect(204);
+    await new Promise(r => setTimeout(r, 5));
+    await send(a, id, 'חדשה');
+    expect((await b.get('/api/chat/conversations')).body[0]).toMatchObject({ unread: 1, lastMessage: { body: 'חדשה' } });
+    expect((await b.get(`/api/chat/conversations/${id}/messages`)).body.messages.map((x: any) => x.body)).toEqual(['חדשה']);
+  });
+
+  it('קובץ שנשלח: השולח או מנהל שחבר בשיחה מוחק, וההודעה נשארת עם ציון', async () => {
+    const { ids, sent, login } = await setup();
+    const [a, b, m] = [await login('a@test.com'), await login('b@test.com'), await login('m@test.com')];
+    const g = (await a.post('/api/chat/conversations').send({ kind: 'GROUP', name: 'ק', memberIds: [ids.b, ids.m] }).expect(201)).body.id;
+    const other = (await a.post('/api/chat/conversations').send({ kind: 'DM', userId: ids.b }).expect(201)).body.id;
+    const [f1, f2] = (await send(a, g, '', ['1.png', '2.pdf'])).attachments;
+    const url = `/api/chat/conversations/${g}/attachments`;
+    await b.delete(`${url}/${f1.id}`).expect(403);
+    await a.delete(`/api/chat/conversations/${other}/attachments/${f1.id}`).expect(404);
+    sent.length = 0;
+    const out = (await a.delete(`${url}/${f1.id}`).expect(200)).body;
+    expect(out).toMatchObject({ deletedFiles: 1, attachments: [{ id: f2.id }] });
+    expect(sent.filter(s => s.event === 'chat:message-updated')).toHaveLength(3);
+    await b.get(`/api/attachments/${f1.id}`).expect(404);
+    await b.get(`/api/attachments/${f2.id}`).expect(200);
+    await m.delete(`${url}/${f2.id}`).expect(200);
+    const list = (await b.get('/api/chat/conversations')).body.find((x: any) => x.id === g);
+    expect(list.lastMessage).toMatchObject({ body: '', files: 0, deletedFiles: 2 });
+    await a.delete(`${url}/${f2.id}`).expect(404);
+  });
+});

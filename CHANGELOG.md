@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] — feature/chat-delete
+
+### Added
+- **מחיקת שיחות בצ'אט**: קבוצה נמחקת לצמיתות לכולם (מי שיצר אותה, או מנהל שחבר בה). שיחה אישית נמחקת רק אצל המוחק, והודעה חדשה מחזירה אותה בלי ההיסטוריה. ‏`DELETE /api/chat/conversations/:id`.
+- **מחיקת קבצים שנשלחו בצ'אט**: מי ששלח, או מנהל שחבר בשיחה. בהודעה מוצג "קובץ נמחק". ‏`DELETE /api/chat/conversations/:id/attachments/:fileId`.
+- עמודות חדשות, נוספות אוטומטית בהפעלה: `chat_members.cleared_at`, ‏`chat_members.hidden`, ‏`chat_messages.deleted_files`. מחיקות נרשמות ב-`audit_log` (שם וכמויות, בלי תוכן ההודעות).
+
 ## [Unreleased] — Claude connector
 
 ### Added
