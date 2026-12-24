@@ -1,4 +1,5 @@
 import { DB, newId, Row } from '../db';
+import { isAssignee } from './taskPeople';
 import { secondsBetween } from './time';
 
 /**
@@ -66,7 +67,8 @@ export function startTimer(db: DB, employeeId: string, taskId: string, pauseTask
   db.tx(() => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [taskId]);
     if (!t) throw new TimerError('המשימה לא נמצאה.', 404);
-    if (t.assignee_id !== employeeId) throw new TimerError(t.assignee_id ? 'אפשר להפעיל שעון רק על משימה שלך.' : 'יש לקחת את המשימה לפני הפעלת השעון.');
+    if (!isAssignee(db, t, employeeId)) throw new TimerError(t.assignee_id ? 'אפשר להפעיל שעון רק על משימה שלך.' : 'יש לקחת את המשימה לפני הפעלת השעון.');
+    if (t.archived_at) throw new TimerError('המשימה בארכיון.');
     if (t.status === 'DONE') throw new TimerError('המשימה כבר הושלמה.');
     closeDue(db, now);
     if (db.get('SELECT 1 x FROM task_time_entries WHERE task_id=? AND employee_id=? AND end_at IS NULL', [taskId, employeeId]))

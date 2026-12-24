@@ -1,361 +1,312 @@
-import { FormEvent, MouseEvent, useEffect, useRef, useState } from 'react';
-import { api } from '../api';
-import { fmtHMS, fmtMin, today, useLoad, useSocketEvent } from '../util';
-import { RunningTimer, StartTimerDialog, useTick } from './TaskTimers';
-import SplitDialog from './SplitDialog';
-import TaskPage from './TaskPage';
-import DependencyPicker, { TaskRef, refLabel } from './DependencyPicker';
-import SubtaskProgress from './Progress';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, ApiError } from '../api';
+import { useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
+import { RunningTimer, StartTimerDialog } from './TaskTimers';
+import SplitDialog from './SplitDialog';
+import NewTask from './tasks/NewTask';
+import TaskRow, { Board, Conflict } from './tasks/TaskRow';
+import { Icon } from './tasks/parts';
+import { Over, useRowDrag } from './tasks/useRowDrag';
+import {
+  Change, DUE, Filters, groupTasks, isStale, loadOf, manualOrder, matches, NewTaskDraft, NO_FILTERS, NO_PROJECT, onBoard, Person, PRIO, Sort, SORTS, sortTasks,
+  STATUS, Tab, tabOf, Task, valueOf, View, VIEWS,
+} from './tasks/model';
+import '../tasks.css';
 
-const COLS = [['TODO', 'לביצוע'], ['DOING', 'בתהליך'], ['DONE', 'הושלם']] as const;
-const PRIO = ['', 'נמוכה', 'רגילה', 'גבוהה'];
-const OPEN = '__open'; // ערך בבוררים: "פתוחה לכולם"
-const ALL = '__all';
-const NONE = '__none'; // סינון: "ללא פרויקט"
+const TABS: [Tab, string][] = [['board', 'בלוח'], ['hidden', 'מוסתרות וממתינות'], ['archive', 'ארכיון']];
+const viewKey = (id: string) => `rt-tasks-view:${id}`;
+const savedView = (id: string): View => {
+  try { const v = localStorage.getItem(viewKey(id)); return v && v in VIEWS ? (v as View) : 'list'; } catch { return 'list'; }
+};
 
-type Filters = { q: string; project: string; prio: number; due: '' | 'overdue' | 'week' | 'none' };
-const NO_FILTERS: Filters = { q: '', project: '', prio: 0, due: '' };
-const addDays = (day: string, n: number) => new Date(Date.parse(day + 'T12:00:00Z') + n * 86400_000).toISOString().slice(0, 10);
-
-/** האם משימה עוברת את הסינון. החיפוש בודק כותרת, תיאור, פרויקט, משימת־אב ושמות. */
-function matches(t: any, f: Filters, day: string) {
-  if (f.project === NONE ? t.projectId : f.project && t.projectId !== f.project) return false;
-  if (f.prio && t.priority !== f.prio) return false;
-  if (f.due === 'overdue' && !t.overdue) return false;
-  if (f.due === 'week' && (!t.dueDate || t.dueDate < day || t.dueDate > addDays(day, 7))) return false;
-  if (f.due === 'none' && t.dueDate) return false;
-  const words = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length) {
-    const hay = [t.code, t.title, t.description, t.projectName, t.parentTitle, t.assigneeName, t.createdByName].filter(Boolean).join(' ').toLowerCase();
-    if (!words.every(w => hay.includes(w))) return false;
-  }
-  return true;
-}
-
-export default function Tasks({ me, stamp, focusTaskId, onFocusHandled }: { me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }) {
+export default function Tasks({ me, stamp, focusTaskId, onFocusHandled, taskDraft, onDraftHandled, onNavigate }: {
+  me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void;
+  taskDraft?: NewTaskDraft | null; onDraftHandled?: () => void; onNavigate?: (tab: string) => void;
+}) {
   const notify = useToast();
-  const [editingId, setEditingId] = useState<string | null>(null); // דף עריכת משימה פתוח
-  // פתיחה ישירה של משימה, למשל מחלונית שאלה שקיבלתי
-  useEffect(() => { if (focusTaskId) { setEditingId(focusTaskId); onFocusHandled?.(); } }, [focusTaskId, onFocusHandled]);
   const isM = me.role === 'MANAGER';
   const fetchedAt = useRef(Date.now()); // מתי הגיעו הנתונים מהשרת, לחישוב שעונים חיים
-  const { data: tasks, error, reload } = useLoad<any[]>(() => api<any[]>('/tasks').then(d => { fetchedAt.current = Date.now(); return d; }), [stamp]);
-  const { data: emps } = useLoad<any[]>(() => (isM ? api('/employees') : Promise.resolve([])), []);
-  const { data: projects } = useLoad<any[]>(() => api('/projects'), [stamp]);
-  const activeProjects = projects?.filter(p => p.active) ?? [];
-  const [projectId, setProjectId] = useState(''); // פרויקט למשימה חדשה (לא חובה)
-  const [splitting, setSplitting] = useState<any>(null);
-  const [title, setTitle] = useState('');
-  const [due, setDue] = useState('');
-  const [dependsOn, setDependsOn] = useState<string[]>([]); // המשימה החדשה תופיע רק אחרי שכל המשימות האלה יושלמו
-  const [prio, setPrio] = useState(2);
-  const [target, setTarget] = useState<string>(me.id); // למי המשימה: אני, עובד אחר (מנהל) או פתוחה לכולם
-  const [who, setWho] = useState<string>(ALL); // סינון הקנבן לפי עובד (מנהל)
+  const { data, error, reload, setData: setTasks } = useLoad<Task[]>(() => api<Task[]>('/tasks?all=1').then(d => { fetchedAt.current = Date.now(); return d; }), [stamp]);
+  const tasks = useMemo(() => data ?? [], [data]);
+  const { data: orderData, setData: setOrderData } = useLoad<{ ids: string[] | null }>(() => api('/task-order'), [stamp]);
+  const { data: projectData } = useLoad<Board['projects']>(() => api('/projects'), [stamp]);
+  const { data: colleagues } = useLoad<Person[]>(() => api('/colleagues'), []);
+  const { data: attention } = useLoad<{ pendingRequests: number; unclosedShifts: number }>(() => api('/attention'), [stamp]);
+  const projects = projectData ?? [];
+  const people = useMemo<Person[]>(() => [{ id: me.id, name: me.name }, ...(colleagues ?? [])], [me.id, me.name, colleagues]);
+
   const [f, setF] = useState<Filters>(NO_FILTERS);
-  const setFilter = (patch: Partial<Filters>) => setF(x => ({ ...x, ...patch }));
-  const filtering = f.q.trim() !== '' || f.project !== '' || f.prio !== 0 || f.due !== '' || who !== ALL;
+  const [sort, setSort] = useState<Sort>('manual');
+  const [tab, setTab] = useState<Tab>('board');
+  const [view, setViewState] = useState<View>(() => savedView(me.id));
+  const setView = (v: View) => { setViewState(v); try { localStorage.setItem(viewKey(me.id), v); } catch { /* אחסון חסום: הבחירה תישמר עד לרענון */ } };
+  const [openIds, setOpenIds] = useState<Set<string>>(new Set());
+  const [creating, setCreating] = useState<NewTaskDraft | null>(null);
+  const [splitting, setSplitting] = useState<Task | null>(null);
+  const [startFor, setStartFor] = useState<{ task: Task; running: RunningTimer[] } | null>(null);
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const [extra, setExtra] = useState<Task | null>(null); // משימה שלא ברשימה שלי, למשל כזו ששאלו אותי עליה
+  const drafts = useRef(new Map<string, string>()).current;
 
-  // משימה פתוחה נוספה, נלקחה או הוחזרה ללוח, אצל מישהו אחר בצוות
-  useSocketEvent('task:open', reload);
-  useSocketEvent('task:claimed', reload);
-  useSocketEvent('task-timer:stopped', reload);
+  // ---------- עדכונים חיים: כמה אירועים סמוכים גורמים לטעינה אחת ----------
+  const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const refresh = useCallback(() => { clearTimeout(pending.current); pending.current = setTimeout(reload, 200); }, [reload]);
+  useEffect(() => () => clearTimeout(pending.current), []);
+  useSocketEvent('task:changed', refresh);
+  useSocketEvent('task:open', refresh);
+  useSocketEvent('task:claimed', refresh);
+  useSocketEvent('task-timer:stopped', refresh);
+  const extraId = extra?.id;
+  useEffect(() => { if (extraId) api<Task>(`/tasks/${extraId}`).then(setExtra).catch(() => setExtra(null)); }, [extraId, data]);
 
-  // שעונים חיים: הזמן מהשרת + מה שעבר מאז הטעינה
-  useTick();
-  const liveSec = (t: any) => {
-    if (!t.myRunningSince) return t.trackedSec ?? 0;
-    const sinceFetch = (Date.now() - fetchedAt.current) / 1000;
-    const stopAt = t.myAutoStopAt ? (Date.parse(t.myAutoStopAt) - fetchedAt.current) / 1000 : Infinity;
-    return t.trackedSec + Math.max(0, Math.min(sinceFetch, stopAt));
+  // ---------- שינויים ----------
+  const undoable = (msg: string, undo?: () => void) => notify(msg, false, undo && { label: 'ביטול', run: undo });
+  const act: Board['act'] = async (fn, msg) => {
+    try {
+      const undo = await fn();
+      if (msg) undoable(msg, typeof undo === 'function' ? () => { act(async () => { await (undo as () => Promise<unknown>)(); }, 'השינוי בוטל'); } : undefined);
+    } catch (e: any) { notify(e.message, true); }
+    reload();
   };
-  const [startFor, setStartFor] = useState<{ task: any; running: RunningTimer[] } | null>(null);
-  const startTimer = async (t: any) => {
+  const patch = async (t: Task, change: Change, o: { msg?: string; base?: Record<string, unknown>; onUndo?: () => void } = {}) => {
+    const keys = Object.keys(change) as (keyof Change)[];
+    const before = Object.fromEntries(keys.map(k => [k, valueOf(t, k)])) as Change;
+    // מציגים את השינוי מיד, והשרת מאשר או מחזיר למצב הקודם
+    const { assigneeIds, dependsOnIds: _deps, ...plain } = change;
+    setTasks(l => l && l.map(x => (x.id === t.id ? {
+      ...x, ...plain, ...(assigneeIds && { open: !assigneeIds.length, assignees: assigneeIds.map(id => [...people, ...x.assignees].find(p => p.id === id)!).filter(Boolean) }),
+    } as Task : x)));
+    try {
+      const out = await api<Task>(`/tasks/${t.id}`, { method: 'PATCH', body: { ...change, base: o.base ?? before } });
+      setTasks(l => l && l.map(x => (x.id === t.id ? out : x)));
+      setConflict(c => (c?.id === t.id ? null : c));
+      const opened = change.status === 'DONE' && tasks.find(x => x.waitingFor?.length === 1 && x.waitingFor[0].id === t.id);
+      undoable([o.msg ?? 'נשמר', opened && `נפתחה המשימה "${opened.title}"`].filter(Boolean).join('. '), () => { o.onUndo?.(); patch(out, before, { msg: 'השינוי בוטל' }); });
+    } catch (e: any) {
+      const c = e instanceof ApiError && e.data?.conflict;
+      if (c && openIds.has(t.id)) setConflict({ id: t.id, field: c.field, value: c.value, message: e.message, mine: change });
+      else notify(e.message, true);
+    }
+    reload();
+  };
+  const claim = (t: Task) => act(async () => { await api(`/tasks/${t.id}/claim`, { body: {} }); return () => api(`/tasks/${t.id}/release`, { body: {} }); }, 'המשימה עברה לאחריותך');
+  const release = (t: Task) => act(async () => {
+    await api(`/tasks/${t.id}/release`, { body: {} });
+    if (isM) return () => api(`/tasks/${t.id}`, { method: 'PATCH', body: { assigneeIds: t.assignees.map(a => a.id), status: t.status } });
+    // עובד יכול לחזור רק למשימה שהוחזרה לכולם; למשימה משותפת רק מנהל מחזיר אותו
+    return t.assignees.length === 1 ? () => api(`/tasks/${t.id}/claim`, { body: {} }) : undefined;
+  }, !isM && t.assignees.length > 1 ? 'יצאת מהמשימה' : 'המשימה פתוחה שוב לכולם');
+
+  const order = useMemo(() => manualOrder(tasks, orderData?.ids ?? null), [tasks, orderData]);
+  const putOrder = (ids: string[] | null) => {
+    setOrderData({ ids });
+    return api('/task-order', { method: 'PUT', body: { ids } }).catch(e => notify(e.message, true));
+  };
+  const pin = async (t: Task) => {
+    const prev = orderData?.ids ?? null;
+    if (!t.pinned && prev) setOrderData({ ids: [t.id, ...prev.filter(x => x !== t.id)] }); // השרת עושה את אותו הדבר לכולם
+    act(async () => {
+      await api(`/tasks/${t.id}/pin`, { body: { pinned: !t.pinned } });
+      return async () => { await api(`/tasks/${t.id}/pin`, { body: { pinned: t.pinned } }); if (!t.pinned) await putOrder(prev); };
+    }, t.pinned ? 'ההקפצה בוטלה' : 'המשימה הוקפצה לראש הרשימה');
+  };
+
+  // ---------- שעונים ----------
+  const seconds = (t: Task) => {
+    if (!t.myRunningSince) return t.trackedSec ?? 0;
+    const stopAt = t.myAutoStopAt ? (Date.parse(t.myAutoStopAt) - fetchedAt.current) / 1000 : Infinity;
+    return t.trackedSec + Math.max(0, Math.min((Date.now() - fetchedAt.current) / 1000, stopAt));
+  };
+  const start = (t: Task, pause: string[]) => act(() => api(`/tasks/${t.id}/timer/start`, { body: { pause } }).then(() => undefined), 'השעון רץ');
+  const toggleTimer = async (t: Task) => {
+    if (t.myRunningSince) return act(() => api(`/tasks/${t.id}/timer/stop`, { body: {} }).then(() => undefined), 'השעון נעצר');
     try {
       const { running } = await api<{ running: RunningTimer[] }>('/task-timers');
       // שעונים אחרים רצים: שואלים אם להשהות אותם או להמשיך במקביל
-      if (running.length) setStartFor({ task: t, running });
-      else await run(() => api(`/tasks/${t.id}/timer/start`, { body: { pause: [] } }));
+      if (running.length) setStartFor({ task: t, running }); else start(t, []);
     } catch (e: any) { notify(e.message, true); }
   };
-  const confirmStart = (pause: string[]) => {
-    const t = startFor!.task;
-    setStartFor(null);
-    run(() => api(`/tasks/${t.id}/timer/start`, { body: { pause } }));
-  };
-  const stopTimer = (t: any) => run(() => api(`/tasks/${t.id}/timer/stop`, { method: 'POST', body: {} }));
-  const timerCtl = (t: any) => {
-    const mine = t.assigneeId === me.id && t.status !== 'DONE';
-    const sec = liveSec(t);
-    if (!mine) return sec > 0 ? <span className="tmr" title="זמן שהושקע במשימה">⏱ {fmtHMS(sec)}</span> : null;
-    return t.myRunningSince
-      ? <button className="btn sm gh" onClick={() => stopTimer(t)} aria-label="עצור שעון משימה"><span className="tmr run">⏸ {fmtHMS(sec)}</span></button>
-      : <button className="btn sm gh" onClick={() => startTimer(t)} aria-label="הפעל שעון משימה"><span className="tmr">▶ {fmtHMS(sec)}</span></button>;
-  };
 
-  const activeEmps = emps?.filter(e => e.active) ?? [];
-  const run = async (fn: () => Promise<unknown>, ok?: string) => {
-    try { await fn(); if (ok) notify(ok); } catch (e: any) { notify(e.message, true); }
-    reload();
-  };
-  const add = (e: FormEvent) => {
-    e.preventDefault();
-    const open = target === OPEN;
-    run(async () => {
-      await api('/tasks', { body: { title, priority: prio, dueDate: due || null, open, assigneeId: isM && !open ? target : undefined, projectId: projectId || null, dependsOnIds: dependsOn } });
-      setTitle(''); setDue(''); setDependsOn([]);
-    }, dependsOn.length ? 'המשימה נוספה, ותופיע לעובדים כשהמשימות שהיא תלויה בהן יושלמו' : open ? 'המשימה נוספה ללוח הפתוח' : undefined);
-  };
-  const move = (t: any, dir: number) => {
-    const i = COLS.findIndex(c => c[0] === t.status) + dir;
-    if (i >= 0 && i < COLS.length) run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { status: COLS[i][0] } }));
-  };
-  const claim = (t: any) => run(() => api(`/tasks/${t.id}/claim`, { method: 'POST', body: {} }), `לקחת את "${t.title}" לאחריותך`);
-  const release = (t: any) => run(() => api(`/tasks/${t.id}/release`, { method: 'POST', body: {} }), 'המשימה הוחזרה ללוח הפתוח');
-  const reassign = (t: any, v: string) => run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { assigneeId: v === OPEN ? null : v } }));
+  const popover = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (e: MouseEvent) => { if (popover.current?.open && !popover.current.contains(e.target as Node)) popover.current.open = false; };
+    document.addEventListener('click', close);
+    return () => document.removeEventListener('click', close);
+  }, []);
 
-  const assignSelect = (t: any) => (
-    <select aria-label="העבר לעובד אחר" value={t.assigneeId ?? OPEN} onChange={e => reassign(t, e.target.value)}>
-      <option value={OPEN}>🙋 פתוחה לכולם</option>
-      {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-    </select>
-  );
-  // הצעת עובד מה-AI ישירות מהכרטיס (מנהל). בחירה בהצעה משייכת את המשימה מיד.
-  type AdvicePick = { employeeId: string; name: string; reason: string };
-  const [advice, setAdvice] = useState<{ taskId: string; picks?: AdvicePick[] } | null>(null);
-  const askAdvice = async (t: any) => {
-    setAdvice({ taskId: t.id });
-    try {
-      const r = await api<{ best: AdvicePick; alternatives: AdvicePick[] }>(`/tasks/${t.id}/suggest-assignee`, { body: {} });
-      setAdvice(a => (a?.taskId === t.id ? { taskId: t.id, picks: [r.best, ...r.alternatives] } : a));
-    } catch (e: any) {
-      setAdvice(a => (a?.taskId === t.id ? null : a));
-      notify(e.message, true);
+  // ---------- פתיחת משימות ----------
+  const root = useRef<HTMLDivElement>(null);
+  const [scrollTo, setScrollTo] = useState<string | null>(null);
+  const goto = useCallback(async (id: string) => {
+    const t = data?.find(x => x.id === id);
+    if (t) {
+      setTab(tabOf(t));
+      setF(NO_FILTERS);
+      setViewState(v => (v === 'load' || (t.status === 'DONE' && v !== 'list') ? 'list' : v));
+    } else {
+      try { setExtra(await api<Task>(`/tasks/${id}`)); } catch (e: any) { notify(e.message, true); return; }
     }
-  };
-  const suggestBtn = (t: any) => isM && t.status !== 'DONE' && (
-    <button className="btn sm gh" onClick={() => askAdvice(t)} disabled={advice?.taskId === t.id && !advice?.picks}
-      title="ה-AI מציע עובד לפי ניסיון במשימות דומות, תפקיד ועומס">
-      {advice?.taskId === t.id && !advice?.picks ? 'ה-AI בודק…' : '✨ הצע עובד'}
-    </button>
-  );
-  const advicePanel = (t: any) => advice?.taskId === t.id && advice?.picks && (
-    <div className="advice" role="status">
-      <div className="advice-head">
-        <b>✨ הצעת ה-AI</b>
-        <button type="button" className="link close" onClick={() => setAdvice(null)} aria-label="סגירת ההצעה">✕</button>
-      </div>
-      {advice.picks!.map((p, i) => (
-        <div key={p.employeeId} className="advice-row">
-          <div>
-            <b>{i === 0 ? '⭐ ' : ''}{p.name}</b>
-            <p className="muted">{p.reason}</p>
-          </div>
-          <button type="button" className={'btn sm ' + (i === 0 ? 'go' : 'gh')} disabled={t.assigneeId === p.employeeId}
-            onClick={() => { setAdvice(null); run(() => api(`/tasks/${t.id}`, { method: 'PATCH', body: { assigneeId: p.employeeId } }), `המשימה שויכה ל${p.name}`); }}>
-            {t.assigneeId === p.employeeId ? 'כבר אצלו/ה ✔' : 'לשייך'}
-          </button>
-        </div>
-      ))}
-    </div>
-  );
-  const pinBtn = (t: any) => (
-    <button className="btn sm gh" onClick={() => run(() => api(`/tasks/${t.id}/pin`, { body: { pinned: !t.pinned } }))}>{t.pinned ? 'בטל הקפצה' : '🔥 הקפץ'}</button>
-  );
-  // מי יכול לפרק: מנהל, האחראי, או מי שהעלה משימה פתוחה (כמו בשרת)
-  const canSplit = (t: any) => t.status !== 'DONE' && (isM || t.assigneeId === me.id || (t.open && t.createdById === me.id));
-  const splitBtn = (t: any) => canSplit(t) && (
-    <button className="btn sm gh" onClick={() => setSplitting(t)} title="פירוק לתתי־משימות בעזרת AI לפי אפיון הפרויקט">✨ פרק</button>
-  );
-  const meta = (t: any) => (t.projectName || t.parentTitle || t.subtasks) && (
-    <>
-      {(t.projectName || t.parentTitle) && (
-        <div className="row start">
-          {t.projectName && <span className="tag">📁 {t.projectName}</span>}
-          {t.parentTitle && <span title="תת־משימה של">↳ {t.parentTitle}</span>}
-        </div>
-      )}
-      {t.subtasks && <SubtaskProgress {...t.subtasks} />}
-    </>
-  );
-  // לחיצה על המשימה (לא על כפתור או בורר שבתוכה) פותחת את דף המשימה
-  const openCard = (e: MouseEvent, t: any) => {
-    if (!(e.target as HTMLElement).closest('button,select,input,a')) setEditingId(t.id);
-  };
-  // הערכת זמן מול מה שנמדד: אדום כשחורגים מההערכה
-  const estTag = (t: any) => {
-    if (!t.estimateMin) return null;
-    const over = liveSec(t) > t.estimateMin * 60;
-    return <span className={'est' + (over ? ' over' : '')} title={over ? 'הזמן שנמדד עבר את ההערכה' : 'הערכת זמן'}>/ הערכה {fmtMin(t.estimateMin)}{over && ' ⚠'}</span>;
-  };
-  const dueTag = (t: any) => t.dueDate && <span className={t.overdue ? 'dn' : ''}>{t.dueDate}{t.overdue && ' ⚠ באיחור'}</span>;
+    setOpenIds(s => new Set(s).add(id));
+    setScrollTo(id);
+  }, [data, notify]);
+  useEffect(() => {
+    const el = scrollTo && root.current?.querySelector(`[data-task="${CSS.escape(scrollTo)}"]`);
+    if (el) { el.scrollIntoView({ block: 'center' }); setScrollTo(null); }
+  }, [scrollTo, tasks, extra, tab, view]);
+  // פתיחה ישירה של משימה, למשל מחלונית שאלה או מהתראה
+  useEffect(() => { if (focusTaskId && data) { goto(focusTaskId); onFocusHandled?.(); } }, [focusTaskId, data, goto, onFocusHandled]);
+  useEffect(() => { if (taskDraft) { setCreating(taskDraft); onDraftHandled?.(); } }, [taskDraft, onDraftHandled]);
+  const toggle = (id: string) => setOpenIds(s => { const n = new Set(s); if (!n.delete(id)) n.add(id); return n; });
+  const markRead = (id: string) => setTasks(l => l && l.map(x => (x.id === id && x.unread ? { ...x, unread: 0 } : x)));
 
-  if (editingId) return <TaskPage key={editingId} me={me} taskId={editingId} onBack={() => { setEditingId(null); reload(); }} onChanged={reload} onOpenTask={setEditingId} />;
-  if (error) return <p className="err-msg" role="alert">{error}</p>;
-  const day = today();
-  const shown = tasks?.filter(t => matches(t, f, day)) ?? [];
-  // ממתינות למשימה אחרת: השרת שולח אותן רק למנהל ולמי שיצר אותן
-  const waiting = shown.filter(t => t.waitingFor && (who === ALL || t.assigneeId === who));
-  const open = shown.filter(t => t.open && t.status !== 'DONE' && !t.waitingFor);
-  const mine = shown.filter(t => !t.open && !t.waitingFor && (who === ALL || t.assigneeId === who));
-  const total = tasks?.filter(t => !(t.open && t.status === 'DONE')).length ?? 0;
+  // ---------- הרשימה ----------
+  const grouped: View = tab === 'board' ? view : 'list';
+  const list = useMemo(() => sortTasks(tasks.filter(t => tabOf(t) === tab && matches(t, f, me.id) && !(grouped !== 'list' && isStale(t))), sort, order), [tasks, tab, f, me.id, grouped, sort, order]);
+  const groups = grouped === 'load' ? [] : groupTasks(list, grouped, { isM, me, people, projects });
 
-  // בעברית (RTL) "ימינה" הוא קדימה בתהליך
+  // ---------- גרירה ----------
+  const drop = (over: Over, crossed: boolean) => {
+    const t = tasks.find(x => x.id === over.id), group = groups.find(g => g.key === over.group);
+    if (!t || !group) return;
+    const change = crossed ? group.change?.(t) : undefined;
+    if (typeof change === 'string') return notify(change, true);
+    if (change && !board.canEdit(t)) return notify('אפשר לשנות רק משימות שלך.', true);
+    const prev = { ids: orderData?.ids ?? null, sort };
+    // גרירה בזמן מיון אחר: הסדר שרואים עכשיו הופך לבסיס של הסדר הידני
+    const ids = (sort === 'manual' ? order : sortTasks(tasks, sort, order).map(x => x.id)).filter(x => x !== t.id);
+    const last = group.items.filter(x => x.id !== t.id).at(-1)?.id;
+    ids.splice(over.before ? ids.indexOf(over.before) : last ? ids.indexOf(last) + 1 : 0, 0, t.id);
+    setSort('manual');
+    const saved = putOrder(ids);
+    const back = () => { setSort(prev.sort); return putOrder(prev.ids); };
+    if (change) patch(t, change, { msg: `הועברה אל "${group.title}"`, onUndo: back });
+    else saved.then(ok => { if (ok) undoable('הסדר נשמר', () => { back().then(() => notify('השינוי בוטל')); }); });
+  };
+  const over = useRowDrag(root, drop);
+  const shown = over ? groups.map(g => {
+    const items = g.items.filter(t => t.id !== over.id);
+    const dragged = list.find(t => t.id === over.id);
+    if (g.key === over.group && dragged) { const i = over.before ? items.findIndex(t => t.id === over.before) : -1; items.splice(i < 0 ? items.length : i, 0, dragged); }
+    return { ...g, items };
+  }) : groups;
+  const step = (items: Task[], i: number, group: string) => (dir: -1 | 1) => {
+    if (!items[i + dir]) return;
+    drop({ id: items[i].id, group, before: (dir < 0 ? items[i - 1] : items[i + 2])?.id ?? null }, false);
+  };
+
+  const board: Board = {
+    me, isM, people, projects, tasks, patch, act, claim, release, pin, split: setSplitting, toggleTimer, goto, markRead, seconds, conflict, clearConflict: () => setConflict(null), drafts,
+    canEdit: t => isM || t.createdById === me.id || t.assignees.some(a => a.id === me.id),
+  };
+
+  if (error && !data) return <p className="err-msg" role="alert">{error}</p>;
+  if (!data) return <><h1>משימות</h1><p className="muted">טוען…</p></>;
+
+  const set = (patch: Partial<Filters>) => setF(x => ({ ...x, ...patch }));
+  const personName = (id: string) => people.find(p => p.id === id)?.name ?? '';
+  const chips = ([
+    ['q', f.q.trim() && `"${f.q.trim()}"`], ['who', f.who && ({ me: 'שלי', none: 'לא משויך' }[f.who] ?? personName(f.who))], ['status', STATUS[f.status as Task['status']]],
+    ['prio', f.prio && `עדיפות ${PRIO[+f.prio]}`], ['due', DUE[f.due]], ['project', f.project && (f.project === NO_PROJECT ? 'בלי פרויקט' : projects.find(p => p.id === f.project)?.name)],
+  ] as [keyof Filters, string][]).filter(([, l]) => l);
+  const more = [f.status, f.prio, f.due, f.project].filter(Boolean).length;
+  const unread = tasks.filter(t => t.unread > 0 && !openIds.has(t.id));
+  const count = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
+  const alerts = [
+    attention?.pendingRequests ? { icon: 'event_note', text: count(attention.pendingRequests, 'בקשה אחת מחכה לאישור', 'בקשות מחכות לאישור'), go: () => onNavigate?.('requests') } : null,
+    attention?.unclosedShifts ? { icon: 'schedule', text: count(attention.unclosedShifts, 'משמרת אחת לא נסגרה', 'משמרות לא נסגרו'), go: () => onNavigate?.(isM ? 'attendance-log' : 'requests') } : null,
+    unread.length ? { icon: 'mark_chat_unread', text: count(unread.length, 'הודעה חדשה במשימה', 'משימות עם הודעות חדשות'), go: () => goto(unread[0].id) } : null,
+  ].filter(x => x !== null);
+
+  const tiles = () => {
+    const open = list.filter(t => t.status !== 'DONE');
+    const all = [...people.filter(p => isM || p.id === me.id).map(p => ({ id: p.id, name: p.name, items: open.filter(t => t.assignees.some(a => a.id === p.id)) })),
+      { id: 'none', name: 'פתוחות לכולם', items: open.filter(t => t.open) }];
+    const max = Math.max(12, ...all.map(x => loadOf(x.items)));
+    return (
+      <>
+        <p className="muted tk-hint">רק משימות פתוחות. משימה דחופה שווה 3, גבוהה 2, אחרת 1, ועוד 2 אם היא באיחור. לחיצה מציגה את המשימות.</p>
+        <div className="tk-tiles">
+          {all.map(x => {
+            const level = Math.ceil(loadOf(x.items) / max * 5), urgent = x.items.filter(t => t.priority === 4).length, late = x.items.filter(t => t.overdue).length;
+            return (
+              <button key={x.id} type="button" className={'tk-tile' + (level > 2 ? ' dk' : '')} style={{ '--l': level } as React.CSSProperties} onClick={() => { setView('list'); set({ who: x.id }); }}>
+                <b>{x.name}</b><strong>{x.items.length}</strong><span>פתוחות{urgent > 0 && ` · ${urgent} דחופות`}{late > 0 && ` · ${late} באיחור`}</span>
+              </button>
+            );
+          })}
+        </div>
+      </>
+    );
+  };
+
   return (
-    <>
-      <h1>משימות</h1>
-      <p className="sub">{isM ? 'כל משימות הצוות. אפשר להקצות, להעביר, להקפיץ ולפתוח משימות לכולם.' : 'המשימות שלך, ומשימות פתוחות שאפשר לקחת.'}</p>
-      <form className="card row2" onSubmit={add}>
-        <label className="grow">משימה חדשה<input value={title} onChange={e => setTitle(e.target.value)} required maxLength={200} /></label>
-        <label>תאריך יעד<input type="date" value={due} onChange={e => setDue(e.target.value)} /></label>
-        <label>עדיפות<select value={prio} onChange={e => setPrio(+e.target.value)}>{[1, 2, 3].map(p => <option key={p} value={p}>{PRIO[p]}</option>)}</select></label>
-        {activeProjects.length > 0 && (
-          <label>פרויקט
-            <select value={projectId} onChange={e => setProjectId(e.target.value)}>
-              <option value="">ללא</option>
-              {activeProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
-        )}
-        <label>למי
-          <select value={target} onChange={e => setTarget(e.target.value)}>
-            <option value={me.id}>אליי</option>
-            <option value={OPEN}>🙋 פתוחה לכולם</option>
-            {isM && activeEmps.filter(e => e.id !== me.id).map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-          </select>
-        </label>
-        {(tasks?.some(t => t.status !== 'DONE') ?? false) && (
-          <DependencyPicker options={tasks!.map(t => ({ id: t.id, code: t.code, title: t.title, done: t.status === 'DONE' }))} value={dependsOn} onChange={setDependsOn} />
-        )}
-        <button className="btn sm">הוספה</button>
-      </form>
-
-      <div className="card filters" role="search" aria-label="סינון משימות">
-        <div className="row2">
-          <label className="grow">חיפוש
-            <input type="search" value={f.q} onChange={e => setFilter({ q: e.target.value })} placeholder="כותרת, תיאור, פרויקט או שם…" />
-          </label>
-          {(projects?.length ?? 0) > 0 && (
-            <label>פרויקט
-              <select value={f.project} onChange={e => setFilter({ project: e.target.value })}>
-                <option value="">הכול</option>
-                <option value={NONE}>ללא פרויקט</option>
-                {projects!.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </label>
-          )}
-          <label>עדיפות
-            <select value={f.prio} onChange={e => setFilter({ prio: +e.target.value })}>
-              <option value={0}>הכול</option>
-              {[3, 2, 1].map(p => <option key={p} value={p}>{PRIO[p]}</option>)}
-            </select>
-          </label>
-          <label>תאריך יעד
-            <select value={f.due} onChange={e => setFilter({ due: e.target.value as Filters['due'] })}>
-              <option value="">הכול</option>
-              <option value="overdue">⚠ באיחור</option>
-              <option value="week">בשבוע הקרוב</option>
-              <option value="none">בלי תאריך</option>
-            </select>
-          </label>
-          {isM && (
-            <label>של מי
-              <select value={who} onChange={e => setWho(e.target.value)}>
-                <option value={ALL}>כל הצוות</option>
-                {activeEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-              </select>
-            </label>
-          )}
-        </div>
-        {filtering && (
-          <div className="row start" aria-live="polite">
-            <span className="muted">מוצגות {open.length + mine.length + waiting.length} מתוך {total} משימות</span>
-            <button className="btn sm gh" onClick={() => { setF(NO_FILTERS); setWho(ALL); }}>✕ ניקוי סינון</button>
-          </div>
-        )}
+    <div className="tk" ref={root}>
+      <div className="tk-top">
+        <div><h1>משימות</h1><p className="sub">לחיצה פותחת משימה. לחיצה וגרירה מעבירה אותה למקום אחר.</p></div>
+        <button type="button" className="btn sm" onClick={() => setCreating({ projectId: projects.some(p => p.active && p.id === f.project) ? f.project : null })}><Icon n="add" />משימה חדשה</button>
       </div>
+      {alerts.length > 0 && <div className="tk-auto"><span>דורש טיפול:</span>{alerts.map(a => <button key={a.icon} type="button" onClick={a.go}><Icon n={a.icon} />{a.text}</button>)}</div>}
+      {creating && (
+        <NewTask key={JSON.stringify(creating)} preset={creating} isM={isM} meId={me.id} people={people} projects={projects.filter(p => p.active)} tasks={tasks}
+          onClose={() => setCreating(null)} onCreated={() => { setCreating(null); setTab('board'); reload(); }} />
+      )}
 
-      <div className="card">
-        <h3>🙋 פתוחות לכולם ({open.length})</h3>
-        {open.length === 0 && <p className="muted">{filtering ? 'אין משימות פתוחות שמתאימות לסינון.' : 'אין כרגע משימות פתוחות.'}</p>}
-        <div className="open-grid">
-          {open.map(t => (
-            <div key={t.id} className={'task clickable' + (t.pinned ? ' hot' : '')} onClick={e => openCard(e, t)}>
-              <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.code && <span className="muted task-code">{t.code} </span>}{t.title}</button>
-              {meta(t)}
-              <div className="row">
-                <span>{t.createdByName && `העלה/תה: ${t.createdByName}`} · {PRIO[t.priority]}{t.estimateMin && ` · הערכה ${fmtMin(t.estimateMin)}`}</span>
-                {dueTag(t)}
-              </div>
-              <div className="row">
-                <button className="btn sm go" onClick={() => claim(t)}>✋ אני לוקח/ת</button>
-                {splitBtn(t)}
-                {isM && <>{pinBtn(t)}{suggestBtn(t)}{assignSelect(t)}</>}
-              </div>
-              {advicePanel(t)}
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {waiting.length > 0 && (
-        <div className="card">
-          <h3>⏳ ממתינות למשימות אחרות ({waiting.length})</h3>
-          <p className="muted">העובדים לא רואים את המשימות האלה. כל משימה תופיע אצלם אוטומטית כשכל המשימות שהיא תלויה בהן יושלמו.</p>
-          <div className="open-grid">
-            {waiting.map(t => (
-              <div key={t.id} className="task clickable waiting" onClick={e => openCard(e, t)}>
-                <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.code && <span className="muted task-code">{t.code} </span>}{t.title}</button>
-                <div className="row start">{t.waitingFor.map((w: TaskRef) => <span key={w.id} className="tag">⏳ אחרי: {refLabel(w)}</span>)}</div>
-                {meta(t)}
-                <div className="row">
-                  <span>{t.open ? '🙋 פתוחה לכולם' : t.assigneeName} · {PRIO[t.priority]}</span>
-                  {dueTag(t)}
-                </div>
-                {isM && <div className="row">{assignSelect(t)}</div>}
-              </div>
-            ))}
+      <div className="tk-bar" role="search" aria-label="סינון משימות">
+        <div className="q"><Icon n="search" /><input type="search" value={f.q} onChange={e => set({ q: e.target.value })} placeholder="חיפוש בכותרת, תיאור, פרויקט או שם" aria-label="חיפוש" /></div>
+        <select value={f.who} onChange={e => set({ who: e.target.value })} aria-label="אחראי">
+          <option value="">כל האחראים</option><option value="me">שלי</option><option value="none">לא משויך</option>
+          {people.filter(p => p.id !== me.id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <details className="tk-pop" ref={popover}>
+          <summary className="btn sm gh"><Icon n="tune" />סינון נוסף{more > 0 && <span className="n1">{more}</span>}</summary>
+          <div className="tk-popb">
+            <label>סטטוס<select value={f.status} onChange={e => set({ status: e.target.value })}><option value="">הכול</option>{Object.entries(STATUS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+            <label>עדיפות<select value={f.prio} onChange={e => set({ prio: e.target.value })}><option value="">הכול</option>{[4, 3, 2, 1].map(v => <option key={v} value={v}>{PRIO[v]}</option>)}</select></label>
+            <label>תאריך יעד<select value={f.due} onChange={e => set({ due: e.target.value })}><option value="">הכול</option>{Object.entries(DUE).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+            <label>פרויקט<select value={f.project} onChange={e => set({ project: e.target.value })}><option value="">הכול</option><option value={NO_PROJECT}>בלי פרויקט</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
           </div>
+        </details>
+        <label className="sort">מיון<select value={sort} onChange={e => setSort(e.target.value as Sort)}>{Object.entries(SORTS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+      </div>
+      {chips.length > 0 && (
+        <div className="tk-chips" aria-live="polite">
+          {chips.map(([k, l]) => <button key={k} type="button" onClick={() => set({ [k]: '' })} title="הסרת הסינון">{l} ✕</button>)}
+          <button type="button" onClick={() => setF(NO_FILTERS)}>ניקוי הכול</button>
         </div>
       )}
 
-      <div className="kan">
-        {COLS.map(([st, label]) => (
-          <div className="col" key={st}>
-            <h4>{label} ({mine.filter(t => t.status === st).length})</h4>
-            {mine.filter(t => t.status === st).map(t => (
-              <div key={t.id} className={'task clickable' + (t.pinned ? ' hot' : '')} onClick={e => openCard(e, t)}>
-                <button className="task-title" onClick={() => setEditingId(t.id)} title="פתיחת דף המשימה">{t.pinned && '🔥 '}{t.code && <span className="muted task-code">{t.code} </span>}{t.title}</button>
-                {meta(t)}
-                <div className="row">
-                  <span>{isM && t.assigneeName && `${t.assigneeName} · `}{PRIO[t.priority]}</span>
-                  {dueTag(t)}
-                </div>
-                <div className="row">
-                  {timerCtl(t)}
-                  {estTag(t)}
-                  {t.myAutoStopAt && t.myRunningSince && <span className="muted">ייעצר אוטומטית</span>}
-                </div>
-                <div className="row">
-                  <span>
-                    <button className="btn sm gh" disabled={st === 'DONE'} onClick={() => move(t, 1)} aria-label="העבר לשלב הבא">→</button>{' '}
-                    <button className="btn sm gh" disabled={st === 'TODO'} onClick={() => move(t, -1)} aria-label="העבר לשלב הקודם">←</button>
-                  </span>
-                  {splitBtn(t)}
-                  {st !== 'DONE' && <button className="btn sm gh" onClick={() => release(t)} title="המשימה תחזור ללוח הפתוח וכל אחד יוכל לקחת אותה">↩ החזר ללוח</button>}
-                  {isM && <>{pinBtn(t)}{suggestBtn(t)}{assignSelect(t)}</>}
-                </div>
-                {advicePanel(t)}
-              </div>
-            ))}
-          </div>
-        ))}
+      <div className="tk-tabs" role="tablist">
+        {TABS.map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}<small>{tasks.filter(t => tabOf(t) === k).length}</small></button>)}
+        {tab === 'board' && <div className="tk-views"><span>קיבוץ:</span>{(Object.keys(VIEWS) as View[]).map(v => <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}>{VIEWS[v]}</button>)}</div>}
       </div>
-      {splitting && (
-        <SplitDialog task={splitting} projects={activeProjects} onClose={() => setSplitting(null)} onSaved={() => { setSplitting(null); reload(); }} />
+
+      {extra && !tasks.some(t => t.id === extra.id) && (
+        <section className="tk-grp">
+          <header><h2>משימה שאינה ברשימה שלך</h2><button type="button" className="link" onClick={() => setExtra(null)}>סגירה ✕</button></header>
+          <div className="tk-rows"><TaskRow t={extra} board={board} open={openIds.has(extra.id)} onToggle={() => toggle(extra.id)} /></div>
+        </section>
       )}
-      {startFor && <StartTimerDialog running={startFor.running} title={startFor.task.title} onConfirm={confirmStart} onCancel={() => setStartFor(null)} />}
-    </>
+      {grouped === 'load' ? tiles() : shown.map(g => (
+        <section key={g.key} className="tk-grp" data-group={g.key}>
+          {g.title && (
+            <header className={g.late ? 'late' : ''}>
+              <h2>{g.title}</h2>{g.sub && <small>{g.sub}</small>}{g.off && <span className="off">{g.off}</span>}
+              <span className="c">{g.ratio ? `${g.items.filter(t => t.status === 'DONE').length}/${g.items.length} הושלמו` : g.items.length}</span>
+              {g.preset && <button type="button" onClick={() => { setCreating(g.preset!); window.scrollTo({ top: 0 }); }} aria-label={`משימה חדשה ב${g.title}`} title="משימה חדשה כאן"><Icon n="add" /></button>}
+            </header>
+          )}
+          <div className="tk-rows">
+            {g.items.map((t, i) => <TaskRow key={t.id} t={t} board={board} open={openIds.has(t.id)} dragging={over?.id === t.id} onToggle={() => toggle(t.id)} onMove={step(g.items, i, g.key)} />)}
+            {!g.items.length && <p className="tk-empty">{g.key !== 'all' ? 'אין משימות. אפשר לגרור לכאן.' : chips.length ? 'אין משימות שמתאימות לסינון.' : 'אין משימות כאן.'}</p>}
+          </div>
+        </section>
+      ))}
+      {grouped !== 'list' && <p className="muted tk-hint">משימות שהושלמו לפני יותר מ־14 ימים מוצגות רק ב"רשימה".</p>}
+
+      {splitting && <SplitDialog task={splitting} projects={projects.filter(p => p.active)} onClose={() => setSplitting(null)} onSaved={() => { setSplitting(null); reload(); }} />}
+      {startFor && <StartTimerDialog running={startFor.running} title={startFor.task.title} onConfirm={pause => { setStartFor(null); start(startFor.task, pause); }} onCancel={() => setStartFor(null)} />}
+    </div>
   );
 }

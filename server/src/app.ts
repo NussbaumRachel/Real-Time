@@ -9,6 +9,8 @@ import ExcelJS from 'exceljs';
 import { z, ZodError } from 'zod';
 import type { Server as IOServer } from 'socket.io';
 import { DB, newId, Row } from './db';
+import { assigneesOf, isAssignee, setAssignees } from './services/taskPeople';
+import { diff, TASK_COLORS, taskHistoryOf } from './services/taskChanges';
 import { HttpError } from './errors';
 import type { MediaRuntime } from './media/runtime';
 import { createMediaRouter, videoPermsForMe } from './media/routes';
@@ -64,7 +66,7 @@ const hhmmFmt = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-d
 const timeHHMM = (iso: string) => hhmmFmt.format(new Date(iso));
 /** משימה עם שם האחראי ושם היוצר, כדי שגם עובד (שאין לו גישה לרשימת העובדים) יראה מי לקח ומי העלה */
 const TASK_SELECT = `SELECT t.*, a.name assignee_name, c.name creator_name, p.name project_name, par.title parent_title,
-  (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id) sub_total,
+  (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id AND (s.archived_at IS NULL OR s.status='DONE')) sub_total,
   (SELECT COUNT(*) FROM tasks s WHERE s.parent_id=t.id AND s.status='DONE') sub_done FROM tasks t
   LEFT JOIN employees a ON a.id=t.assignee_id LEFT JOIN employees c ON c.id=t.created_by_id
   LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN tasks par ON par.id=t.parent_id`;
@@ -445,10 +447,10 @@ export function createApp(cfg: AppConfig) {
       avgDailyHours: workedDays ? round2(sumSec(month) / 3600 / workedDays) : 0, lateCount: lateCount(id, from, to),
       weeklyTargetHours: getSettings(db).weeklyTargetHours, byDay,
       openTasks: db
-        .all(`${TASK_SELECT} WHERE t.assignee_id=? AND t.status<>'DONE' ORDER BY t.pinned DESC, t.priority DESC, t.due_date`, [id])
-        .filter(t => !blockersOf(t))
-        .map(taskOut),
-      unclaimedTasks: db.all(`SELECT * FROM tasks WHERE assignee_id IS NULL AND status<>'DONE'`).filter(t => !blockersOf(t)).length,
+        .all(`${TASK_SELECT} WHERE ${MINE} AND t.status<>'DONE' ORDER BY t.pinned DESC, t.priority DESC, t.due_date`, [id, id])
+        .filter(onBoard)
+        .map(t => taskOut(t)),
+      unclaimedTasks: db.all(`SELECT * FROM tasks WHERE assignee_id IS NULL AND status<>'DONE'`).filter(onBoard).length,
     });
   });
 
@@ -495,25 +497,56 @@ export function createApp(cfg: AppConfig) {
    */
   function blockersOf(t: Row, deps: Row[] = depsOf(t.id)): Row[] | null {
     if (t.status !== 'TODO') return null;
-    const unfinished = deps.filter(d => d.status !== 'DONE');
+    // משימה שהועברה לארכיון כבר לא תושלם, ולכן לא מחכים לה
+    const unfinished = deps.filter(d => d.status !== 'DONE' && !d.archived_at);
     if (unfinished.length) return unfinished;
     const parent = t.parent_id ? db.get('SELECT * FROM tasks WHERE id=?', [t.parent_id]) : undefined;
-    return parent ? blockersOf(parent) : null;
+    return parent && !parent.archived_at ? blockersOf(parent) : null;
   }
+  /** המשימה בלוח עכשיו: לא ממתינה, לא בארכיון, לא הוסתרה, והגיע תאריך ההצגה שלה */
+  const onBoard = (t: Row) =>
+    !t.archived_at && !t.hidden && !(t.show_from && t.status !== 'DONE' && t.show_from > localDay(new Date())) && !blockersOf(t);
+  /** תנאי SQL: העובד הוא אחד האחראים (שני פרמטרים, מזהה העובד בשניהם) */
+  const MINE = '(t.assignee_id=? OR t.id IN (SELECT task_id FROM task_assignees WHERE employee_id=?))';
   const taskCode = (seq: unknown) => (seq ? `RT-${seq}` : null);
-  function taskOut(t: Row) {
+  type TaskExtras = { assignees: { id: string; name: string }[]; checks: { id: string; title: string; done: boolean }[]; comments: number; files: number; unread: number };
+  /** פרטים מטבלאות נוספות לכמה משימות בבת אחת, כדי שרשימה ארוכה לא תריץ שאילתות לכל משימה בנפרד */
+  function extrasOf(rows: Row[], userId = ''): Map<string, TaskExtras> {
+    const m = new Map<string, TaskExtras>(rows.map(t => [t.id, { assignees: t.assignee_id ? [{ id: t.assignee_id, name: t.assignee_name }] : [], checks: [], comments: 0, files: 0, unread: 0 }]));
+    const ids = rows.map(t => t.id);
+    const each = (sql: string, params: unknown[], fn: (x: TaskExtras, r: Row) => void) => {
+      for (let i = 0; i < ids.length; i += 500) {
+        const part = ids.slice(i, i + 500);
+        db.all(sql.replace('$IDS', part.map(() => '?').join(',')), [...params, ...part]).forEach(r => fn(m.get(r.task_id)!, r));
+      }
+    };
+    each('SELECT x.task_id, e.id, e.name FROM task_assignees x JOIN employees e ON e.id=x.employee_id WHERE x.task_id IN ($IDS) ORDER BY x.position', [],
+      (x, r) => x.assignees.push({ id: r.id, name: r.name }));
+    each('SELECT * FROM task_checks WHERE task_id IN ($IDS) ORDER BY created_at, rowid', [], (x, r) => x.checks.push({ id: r.id, title: r.title, done: !!r.done }));
+    each('SELECT task_id, COUNT(*) n FROM attachments WHERE comment_id IS NOT NULL AND task_id IN ($IDS) GROUP BY task_id', [], (x, r) => { x.files = r.n; });
+    // "לא נקרא" רק למי שמעורב: אחראי, מי שפתח את המשימה, מי שכתב בה ומי ששאלו אותו
+    const involved = new Set(rows.filter(t => t.created_by_id === userId || m.get(t.id)!.assignees.some(a => a.id === userId)).map(t => t.id));
+    each(`SELECT c.task_id, COUNT(*) n, SUM(c.author_id=? OR c.to_id=?) mine,
+        SUM(c.author_id<>? AND c.created_at > COALESCE((SELECT read_at FROM task_reads r WHERE r.task_id=c.task_id AND r.employee_id=?), '')) fresh
+      FROM task_comments c WHERE c.task_id IN ($IDS) GROUP BY c.task_id`, [userId, userId, userId, userId],
+      (x, r) => { x.comments = r.n; x.unread = userId && (r.mine || involved.has(r.task_id)) ? r.fresh : 0; });
+    return m;
+  }
+  function taskOut(t: Row, x: TaskExtras = extrasOf([t]).get(t.id)!) {
     const deps = depsOf(t.id);
     const blockers = blockersOf(t, deps);
     const overdue = !!t.due_date && t.status !== 'DONE' && t.due_date < localDay(new Date());
     return {
       id: t.id, code: t.seq ? `RT-${t.seq}` : null, title: t.title, description: t.description, status: t.status, priority: t.priority, pinned: !!t.pinned,
-      dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, open: !t.assignee_id,
+      dueDate: t.due_date, assigneeId: t.assignee_id, assigneeName: t.assignee_name ?? null, assignees: x.assignees, open: !t.assignee_id,
+      color: t.color ?? null, showFrom: t.show_from ?? null, hidden: !!t.hidden, archived: !!t.archived_at, doneAt: t.done_at ?? null, source: t.source ?? null,
+      checks: x.checks, commentCount: x.comments, fileCount: x.files, unread: x.unread,
       claimedAt: t.claimed_at, createdById: t.created_by_id, createdByName: t.creator_name ?? null, createdAt: t.created_at, overdue,
       doneNote: t.done_note ?? null,
       projectId: t.project_id ?? null, projectName: t.project_name ?? null, parentId: t.parent_id ?? null, parentTitle: t.parent_title ?? null,
       subtasks: t.sub_total ? { total: t.sub_total as number, done: t.sub_done as number } : null,
       estimateMin: t.estimate_min ?? null,
-      dependsOn: deps.map(d => ({ id: d.id as string, code: taskCode(d.seq), title: d.title as string, done: d.status === 'DONE' })),
+      dependsOn: deps.map(d => ({ id: d.id as string, code: taskCode(d.seq), title: d.title as string, done: d.status === 'DONE', archived: !!d.archived_at })),
       waitingFor: blockers?.map(d => ({ id: d.id as string, code: taskCode(d.seq), title: d.title as string })) ?? null,
     };
   }
@@ -521,7 +554,8 @@ export function createApp(cfg: AppConfig) {
   /** משימות עם זמן מצטבר ומצב השעון של המשתמש המחובר */
   const withTime = (rows: Row[], userId: string) => {
     const sum = taskTimeSummary(db, rows.map(r => r.id), userId);
-    return rows.map(r => ({ ...taskOut(r), ...sum.get(r.id)! }));
+    const extras = extrasOf(rows, userId);
+    return rows.map(r => ({ ...taskOut(r, extras.get(r.id)), ...sum.get(r.id)! }));
   };
   const taskFor = (id: string, res: Response) => withTime([getTask(id)!], me(res).id)[0];
   /** עדכון לכל הצוות: משימה נפתחה, נלקחה או הוחזרה ללוח */
@@ -529,19 +563,33 @@ export function createApp(cfg: AppConfig) {
     // משימה ממתינה מוסתרת: שולחים רק מזהה, כדי שהמסכים יתרעננו בלי לחשוף את תוכנה
     out.waitingFor ? cfg.io?.to('all').emit('task:claimed', { id: out.id }) : cfg.io?.to('all').emit(event, out);
 
+  /** משהו במשימה השתנה: המסכים הפתוחים מתרעננים. נשלח רק מזהה, וכל אחד טוען לפי ההרשאות שלו. */
+  const touched = (id: string) => cfg.io?.to('all').emit('task:changed', { id });
+  const checkTitle = z.string().trim().min(1, 'הסעיף ריק').max(200, 'סעיף יכול להיות עד 200 תווים');
+  const MAX_CHECKS = 100;
+
   const taskBody = z.object({
     title: z.string().trim().min(1, 'חסרה כותרת').max(200),
     description: z.string().max(2000).nullable().optional(),
     status: z.enum(['TODO', 'DOING', 'DONE']).optional(),
-    priority: z.number().int().min(1).max(3).optional(),
+    priority: z.number().int().min(1).max(4).optional(), // 4 = דחוף
     dueDate: isoDate.nullable().optional(),
     assigneeId: z.string().nullable().optional(), // מנהל בלבד; null = פתוחה לכולם
+    assigneeIds: z.array(z.string()).max(30).transform(a => [...new Set(a)]).optional(), // מנהל בלבד; כמה אחראים, הראשון הוא הראשי
     open: z.boolean().optional(), // כל עובד יכול ליצור משימה פתוחה לכולם
     projectId: z.string().nullable().optional(),
     doneNote: z.string().trim().max(2000).nullable().optional(), // "מה בוצע": תקציר אופציונלי בסיום משימה
     estimateMin: estimateMin.nullable().optional(),
     dependsOnIds: z.array(z.string()).max(20, 'משימה יכולה להיות תלויה בעד 20 משימות').transform(a => [...new Set(a)]).optional(), // המשימה תופיע לעובדים רק כשכולן יושלמו
+    color: z.enum(TASK_COLORS).nullable().optional(),
+    showFrom: isoDate.nullable().optional(),
+    hidden: z.boolean().optional(),
+    source: z.string().trim().max(600).nullable().optional(), // הודעת הצ'אט שממנה נפתחה
+    checks: z.array(checkTitle).max(MAX_CHECKS).optional(), // ביצירה בלבד; אחר כך מנהלים כל סעיף בנפרד
   });
+  const activeEmployees = (ids: string[]) => {
+    for (const id of ids) if (!db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [id])) throw new HttpError(400, 'העובד לא נמצא.');
+  };
   /** בודק שאפשר לקבוע תלות: המשימה קיימת וגלויה למשתמש, ואין מעגל שבו משימות מחכות זו לזו לנצח */
   const checkDependency = (depId: string, u: User, taskId?: string) => {
     const dep = db.get('SELECT * FROM tasks WHERE id=?', [depId]);
@@ -569,9 +617,9 @@ export function createApp(cfg: AppConfig) {
     for (const id of before) {
       if (after.has(id) || id === skipId) continue;
       const out = taskFor(id, res);
-      if (out.status !== 'TODO') continue;
+      if (out.status !== 'TODO' || out.archived) continue;
       emitTask(out.open ? 'task:open' : 'task:claimed', out);
-      if (out.assigneeId) cfg.io?.to(`user:${out.assigneeId}`).emit('task:assigned', out);
+      out.assignees.forEach(a => cfg.io?.to(`user:${a.id}`).emit('task:assigned', out));
     }
     for (const id of after) if (!before.has(id) && id !== skipId) emitTask('task:claimed', taskFor(id, res));
   };
@@ -580,21 +628,59 @@ export function createApp(cfg: AppConfig) {
   };
   const ORDER = 'ORDER BY t.pinned DESC, t.priority DESC, t.created_at DESC';
   api.get('/tasks', (req, res) => {
-    const q = z.object({ assigneeId: z.string().optional() }).parse(req.query);
+    // משימות בארכיון נשלחות רק כשמבקשים (all=1): מסכים אחרים ומחבר Claude לא צריכים אותן
+    const q = z.object({ assigneeId: z.string().optional(), all: z.literal('1').optional() }).parse(req.query);
+    const live = q.all ? '1=1' : 't.archived_at IS NULL';
+    const u = me(res);
     const rows =
-      me(res).role === 'MANAGER'
-        ? db.all(`${TASK_SELECT} ${q.assigneeId ? 'WHERE t.assignee_id=?' : ''} ${ORDER}`, q.assigneeId ? [q.assigneeId] : [])
-        : db.all(`${TASK_SELECT} WHERE t.assignee_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE') ${ORDER}`, [me(res).id]).filter(t => canSeeTask(t, me(res)));
-    res.json(withTime(rows, me(res).id));
+      u.role === 'MANAGER'
+        ? db.all(`${TASK_SELECT} WHERE ${live} ${q.assigneeId ? `AND ${MINE}` : ''} ${ORDER}`, q.assigneeId ? [q.assigneeId, q.assigneeId] : [])
+        : db.all(`${TASK_SELECT} WHERE ${live} AND (${MINE} OR t.created_by_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE')) ${ORDER}`, [u.id, u.id, u.id]).filter(t => canSeeTask(t, u));
+    res.json(withTime(rows, u.id));
   });
-  /** מי רואה משימה: מנהל, האחראי, כל עובד כשהיא פתוחה, ומי ששאלו אותו שאלה או כתב בה הערה */
+  /** הסדר הידני (גרירה) האישי של המשתמש המחובר. ids ריק (null) = עוד לא גרר, ומוצג סדר ברירת המחדל. */
+  const readOrder = (employeeId: string): string[] | null => {
+    const r = db.get('SELECT ids FROM task_orders WHERE employee_id=?', [employeeId]);
+    return r ? JSON.parse(r.ids) : null;
+  };
+  const saveOrder = (employeeId: string, ids: string[]) =>
+    db.run('INSERT INTO task_orders(employee_id,ids) VALUES(?,?) ON CONFLICT(employee_id) DO UPDATE SET ids=excluded.ids', [employeeId, JSON.stringify(ids)]);
+  api.get('/task-order', (_req, res) => { res.json({ ids: readOrder(me(res).id) }); });
+  api.put('/task-order', (req, res) => {
+    const { ids } = z.object({ ids: z.array(z.string()).max(20_000).nullable() }).parse(req.body);
+    if (!ids) db.run('DELETE FROM task_orders WHERE employee_id=?', [me(res).id]);
+    else {
+      const exists = new Set(db.all('SELECT id FROM tasks').map(t => t.id));
+      saveOrder(me(res).id, [...new Set(ids)].filter(id => exists.has(id)));
+    }
+    res.json({ ok: true });
+  });
+  /** דברים שדורשים טיפול מחוץ למשימות, לשורה שבראש מסך המשימות */
+  api.get('/attention', (_req, res) => {
+    const u = me(res);
+    const isM = u.role === 'MANAGER';
+    res.json({
+      pendingRequests: isM ? db.get(`SELECT COUNT(*) n FROM requests WHERE status='PENDING'`)!.n : 0,
+      unclosedShifts: db.get(`SELECT COUNT(*) n FROM shifts WHERE needs_fix=1 ${isM ? '' : 'AND employee_id=?'}`, isM ? [] : [u.id])!.n,
+    });
+  });
+  /** מי רואה משימה: מנהל, האחראים, מי שפתח אותה, כל עובד כשהיא פתוחה, ומי ששאלו אותו שאלה או כתב בה הערה */
   const canSeeTask = (t: Row, u: User) => {
     if (u.role === 'MANAGER') return true;
     // משימה שממתינה למשימה אחרת מוסתרת מכולם חוץ ממי שיצר אותה (וממנהלים), גם מהאחראי עליה
-    if (t.created_by_id !== u.id && blockersOf(t)) return false;
-    return t.assignee_id === u.id || (!t.assignee_id && t.status !== 'DONE') ||
+    if (t.created_by_id === u.id) return true;
+    if (blockersOf(t)) return false;
+    return isAssignee(db, t, u.id) || (!t.assignee_id && t.status !== 'DONE') ||
       !!db.get('SELECT 1 x FROM task_comments WHERE task_id=? AND (author_id=? OR to_id=?)', [t.id, u.id, u.id]);
   };
+  /** מי עורך משימה: מנהל, האחראים ומי שפתח אותה. משימה פתוחה של מישהו אחר צריך קודם לקחת. */
+  const canEditTask = (t: Row, u: User) => u.role === 'MANAGER' || t.created_by_id === u.id || isAssignee(db, t, u.id);
+  const editableTask = (id: string, res: Response) => {
+    const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
+    if (!t || !canSeeTask(t, me(res)) || !canEditTask(t, me(res))) throw new HttpError(404, 'המשימה לא נמצאה.');
+    return t;
+  };
+  const archivedError = () => new HttpError(409, 'המשימה בארכיון. כדי לשנות אותה צריך קודם לשחזר אותה.');
   const waitingError = (b: Row[]) => new HttpError(409, `המשימה ממתינה לסיום ${b.map(x => `"${x.title}"`).join(', ')}, ולכן אי אפשר להתחיל בה עדיין.`);
   const visibleTask = (id: string, res: Response) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
@@ -604,7 +690,7 @@ export function createApp(cfg: AppConfig) {
   /** תתי־המשימות של משימה, עם הזמן שהושקע בכל אחת */
   api.get('/tasks/:id/subtasks', (req, res) => {
     const t = visibleTask(String(req.params.id), res);
-    res.json(withTime(db.all(`${TASK_SELECT} WHERE t.parent_id=? ORDER BY t.created_at, t.rowid`, [t.id]).filter(s => !blockersOf(s) || s.created_by_id === me(res).id || me(res).role === 'MANAGER'), me(res).id));
+    res.json(withTime(db.all(`${TASK_SELECT} WHERE t.parent_id=? AND (t.archived_at IS NULL OR t.status='DONE') ORDER BY t.created_at, t.rowid`, [t.id]).filter(s => !blockersOf(s) || s.created_by_id === me(res).id || me(res).role === 'MANAGER'), me(res).id));
   });
   /**
    * כשתת־המשימה האחרונה הושלמה: מי שאחראי על משימת־האב (ואם היא פתוחה, מי שהעלה אותה)
@@ -612,12 +698,59 @@ export function createApp(cfg: AppConfig) {
    */
   const notifyIfSubtasksDone = (parentId: string) => {
     const p = db.get(`${TASK_SELECT} WHERE t.id=?`, [parentId]);
-    if (!p || p.status === 'DONE' || !p.sub_total || p.sub_done !== p.sub_total) return;
-    cfg.io?.to(`user:${p.assignee_id ?? p.created_by_id}`).emit('task:subtasks-done', { taskId: p.id, title: p.title, total: p.sub_total });
+    if (!p || p.status === 'DONE' || p.archived_at || !p.sub_total || p.sub_done !== p.sub_total) return;
+    const people = assigneesOf(db, p).map(a => a.id);
+    (people.length ? people : [p.created_by_id]).forEach(id => cfg.io?.to(`user:${id}`).emit('task:subtasks-done', { taskId: p.id, title: p.title, total: p.sub_total }));
   };
   api.get('/tasks/:id', (req, res) => {
     visibleTask(String(req.params.id), res);
     res.json(taskFor(String(req.params.id), res));
+  });
+  api.get('/tasks/:id/history', (req, res) => { res.json(taskHistoryOf(db, visibleTask(String(req.params.id), res))); });
+  /** המשתמש פתח את המשימה: ההודעות שבה נקראו */
+  api.post('/tasks/:id/read', (req, res) => {
+    const t = visibleTask(String(req.params.id), res);
+    db.run('INSERT INTO task_reads(task_id,employee_id,read_at) VALUES(?,?,?) ON CONFLICT(task_id,employee_id) DO UPDATE SET read_at=excluded.read_at', [t.id, me(res).id, new Date().toISOString()]);
+    res.json({ ok: true });
+  });
+
+  // ---------- סעיפים קטנים בתוך משימה ----------
+  const checklistTask = (id: string, res: Response) => {
+    const t = editableTask(id, res);
+    if (t.archived_at) throw archivedError();
+    return t;
+  };
+  const addChecks = (taskId: string, titles: string[], done = false) =>
+    titles.forEach(title => db.run('INSERT INTO task_checks(id,task_id,title,done,created_at) VALUES(?,?,?,?,?)', [newId(), taskId, title, done ? 1 : 0, new Date().toISOString()]));
+  const checkChanged = (t: Row, title: string, what: string, res: Response) => {
+    audit(me(res).id, 'task', t.id, 'check', undefined, { title, what });
+    touched(t.id);
+    res.json(taskFor(t.id, res));
+  };
+  api.post('/tasks/:id/checks', (req, res) => {
+    const t = checklistTask(String(req.params.id), res);
+    const b = z.object({ title: checkTitle, done: z.boolean().default(false) }).parse(req.body);
+    if (db.get('SELECT COUNT(*) n FROM task_checks WHERE task_id=?', [t.id])!.n >= MAX_CHECKS) throw new HttpError(400, `אפשר להוסיף עד ${MAX_CHECKS} סעיפים למשימה.`);
+    addChecks(t.id, [b.title], b.done);
+    checkChanged(t, b.title, 'נוסף', res);
+  });
+  const checkRow = (t: Row, id: string) => {
+    const c = db.get('SELECT * FROM task_checks WHERE id=? AND task_id=?', [id, t.id]);
+    if (!c) throw new HttpError(404, 'הסעיף לא נמצא. ייתכן שנמחק.');
+    return c;
+  };
+  api.patch('/tasks/:id/checks/:checkId', (req, res) => {
+    const t = checklistTask(String(req.params.id), res);
+    const c = checkRow(t, String(req.params.checkId));
+    const { done } = z.object({ done: z.boolean() }).parse(req.body);
+    db.run('UPDATE task_checks SET done=? WHERE id=?', [done ? 1 : 0, c.id]);
+    checkChanged(t, c.title, done ? 'בוצע' : 'הסימון בוטל', res);
+  });
+  api.delete('/tasks/:id/checks/:checkId', (req, res) => {
+    const t = checklistTask(String(req.params.id), res);
+    const c = checkRow(t, String(req.params.checkId));
+    db.run('DELETE FROM task_checks WHERE id=?', [c.id]);
+    checkChanged(t, c.title, 'נמחק', res);
   });
 
   // ---------- הערות ושאלות על משימה (צ'אט פנימי) ----------
@@ -768,47 +901,78 @@ export function createApp(cfg: AppConfig) {
     for (const f of files) db.run('UPDATE attachments SET comment_id=? WHERE id=?', [id, f!.id]);
     const out = commentOut(db.get(`${COMMENT_SELECT} WHERE c.id=?`, [id])!, files.map(f => attachmentOut(f!)));
     // מעדכנים את מי שמעורב במשימה: האחראי, מי שהעלה אותה, מי שכבר השתתף בשיחה ומי ששאלו אותו
-    const people = new Set<string>([t.assignee_id, t.created_by_id, b.toId, ...db.all('SELECT DISTINCT author_id a FROM task_comments WHERE task_id=?', [t.id]).map(r => r.a)]
+    const people = new Set<string>([...assigneesOf(db, t).map(a => a.id), t.created_by_id, b.toId, ...db.all('SELECT DISTINCT author_id a FROM task_comments WHERE task_id=?', [t.id]).map(r => r.a)]
       .filter((x): x is string => !!x && x !== me(res).id)
       .filter(x => !blockersOf(t) || canSeeTask(t, db.get('SELECT id,role,name FROM employees WHERE id=?', [x]) as User)));
     people.forEach(uid => cfg.io?.to(`user:${uid}`).emit('task:comment', { ...out, taskTitle: t.title }));
     if (b.toId) cfg.io?.to(`user:${b.toId}`).emit('task:question', { ...out, taskTitle: t.title });
+    touched(t.id);
     res.status(201).json(out);
   });
 
   const createTask = (b: z.infer<typeof taskBody>, res: Response) => {
     const isManager = me(res).role === 'MANAGER';
-    const assignee = b.open || (isManager && b.assigneeId === null) ? null : isManager ? (b.assigneeId ?? me(res).id) : me(res).id;
-    if (assignee && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee])) throw new HttpError(400, 'העובד לא נמצא.');
+    const people: string[] = b.open ? [] : !isManager ? [me(res).id] : b.assigneeIds ?? (b.assigneeId === null ? [] : [b.assigneeId ?? me(res).id]);
+    activeEmployees(people);
     checkProject(b.projectId);
     const dependsOnIds = b.dependsOnIds ?? [];
     dependsOnIds.forEach(d => checkDependency(d, me(res)));
-    const unfinished = dependsOnIds.map(d => db.get('SELECT * FROM tasks WHERE id=?', [d])!).filter(d => d.status !== 'DONE');
+    const unfinished = dependsOnIds.map(d => db.get('SELECT * FROM tasks WHERE id=?', [d])!).filter(d => d.status !== 'DONE' && !d.archived_at);
     if (unfinished.length && b.status && b.status !== 'TODO') throw waitingError(unfinished);
     const id = newId();
     const now = new Date().toISOString();
-    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tasks))', [
-      id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, assignee, me(res).id, now, assignee ? now : null,
-      b.projectId ?? null, b.estimateMin ?? null,
+    db.run('INSERT INTO tasks(id,title,description,status,priority,due_date,assignee_id,created_by_id,created_at,claimed_at,project_id,estimate_min,color,show_from,hidden,source,done_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tasks))', [
+      id, b.title, b.description ?? null, b.status ?? 'TODO', b.priority ?? 2, b.dueDate ?? null, people[0] ?? null, me(res).id, now, people.length ? now : null,
+      b.projectId ?? null, b.estimateMin ?? null, b.color ?? null, b.showFrom ?? null, b.hidden ? 1 : 0, b.source || null, b.status === 'DONE' ? now : null,
     ]);
+    if (people.length > 1) setAssignees(db, id, people);
+    addChecks(id, b.checks ?? []);
     setDeps(id, dependsOnIds);
     const out = taskFor(id, res);
     // משימה ממתינה: האחראי יקבל התראה רק כשהיא תשתחרר
     if (out.waitingFor) emitTask('task:claimed', out);
     else if (out.open) emitTask('task:open', out);
-    else if (assignee && assignee !== me(res).id) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
+    else people.filter(x => x !== me(res).id).forEach(x => cfg.io?.to(`user:${x}`).emit('task:assigned', out));
+    touched(id);
     return out;
   };
   api.post('/tasks', (req, res) => { res.status(201).json(createTask(taskBody.parse(req.body), res)); });
+  /** השדות שאפשר לערוך, כפי שהם נשלחים ללקוח. משמש להשוואה מול base ולרישום ביומן. */
+  const editable = (t: Row): Record<string, unknown> => ({
+    title: t.title, description: t.description ?? null, status: t.status, priority: t.priority, dueDate: t.due_date ?? null, projectId: t.project_id ?? null,
+    estimateMin: t.estimate_min ?? null, doneNote: t.done_note ?? null, color: t.color ?? null, showFrom: t.show_from ?? null, hidden: !!t.hidden, archived: !!t.archived_at,
+  });
+  const FIELD_NAMES: Record<string, string> = {
+    title: 'הכותרת', description: 'התיאור', status: 'הסטטוס', priority: 'העדיפות', dueDate: 'תאריך היעד', projectId: 'הפרויקט', estimateMin: 'הערכת הזמן',
+    doneNote: 'השדה "מה בוצע"', color: 'הצבע', showFrom: 'תאריך ההצגה', assigneeIds: 'האחראים', dependsOnIds: 'התלות',
+  };
+  const taskPatch = taskBody.omit({ checks: true, open: true, source: true }).partial().extend({
+    archived: z.boolean().optional(),
+    /** מה המשתמש ראה בשדות שהוא משנה. אם מישהו אחר שינה בינתיים, לא דורסים אלא מחזירים 409. */
+    base: z.record(z.string(), z.unknown()).optional(),
+  });
   api.patch('/tasks/:id', (req, res) => {
-    const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
     const u = me(res);
-    // עובד עורך רק משימות שלו. משימה פתוחה צריך קודם לקחת, חוץ ממשימה ממתינה (שאי אפשר לקחת): אותה עורך מי שיצר אותה.
-    if (!t || !canSeeTask(t, u) || (u.role !== 'MANAGER' && t.assignee_id !== u.id && !(!t.assignee_id && t.created_by_id === u.id && blockersOf(t))))
-      throw new HttpError(404, 'המשימה לא נמצאה.');
-    const b = taskBody.partial().parse(req.body);
+    const t = editableTask(String(req.params.id), res);
+    const { base, assigneeId, assigneeIds, dependsOnIds, ...b } = taskPatch.parse(req.body);
+    if (t.archived_at && b.archived !== false) throw archivedError();
+    // בלי אחראי לא היה ידוע מי ביצע. מי שפתח משימה לכולם יכול לערוך את פרטיה, אבל כדי לעבוד עליה הוא לוקח אותה.
+    if (u.role !== 'MANAGER' && !t.assignee_id && b.status && b.status !== t.status && !blockersOf(t)) throw new HttpError(409, 'המשימה פתוחה לכולם. כדי להתחיל לעבוד עליה צריך קודם לקחת אותה.');
+    const oldPeople = assigneesOf(db, t).map(a => a.id);
+    // assigneeId (מחבר Claude וגרסאות קודמות) מחליף את כל האחראים באחד. שיוך הוא של מנהל בלבד.
+    const people = u.role !== 'MANAGER' ? oldPeople : assigneeIds ?? (assigneeId === undefined ? oldPeople : assigneeId ? [assigneeId] : []);
     const oldDeps = depsOf(t.id).map(d => d.id as string);
-    const newDeps = b.dependsOnIds ?? oldDeps;
+    const newDeps = dependsOnIds ?? oldDeps;
+    if (base) {
+      const same = (x: unknown, y: unknown) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
+      const now: Record<string, unknown> = { ...editable(t), assigneeIds: oldPeople, dependsOnIds: oldDeps };
+      const wanted: Record<string, unknown> = { ...b, assigneeIds, dependsOnIds };
+      for (const field of Object.keys(FIELD_NAMES)) {
+        if (wanted[field] === undefined || !(field in base) || same(base[field], now[field]) || same(wanted[field], now[field])) continue;
+        const by = db.get(`SELECT e.name FROM audit_log l JOIN employees e ON e.id=l.actor_id WHERE l.entity='task' AND l.entity_id=? ORDER BY l.created_at DESC, l.rowid DESC LIMIT 1`, [t.id])?.name ?? 'מישהו אחר';
+        throw new HttpError(409, `${by} שינה/תה בינתיים את ${FIELD_NAMES[field]}. שום דבר לא נדרס.`, { conflict: { field, value: now[field], by } });
+      }
+    }
     const added = newDeps.filter(d => !oldDeps.includes(d));
     const depChanged = added.length > 0 || newDeps.length !== oldDeps.length;
     if (depChanged) {
@@ -820,41 +984,51 @@ export function createApp(cfg: AppConfig) {
       const blockers = blockersOf({ ...t, status: 'TODO' }, newDeps.map(d => db.get('SELECT * FROM tasks WHERE id=?', [d])!));
       if (blockers) throw waitingError(blockers);
     }
-    const waitingBefore = waitingIds();
-    const assignee = me(res).role === 'MANAGER' && b.assigneeId !== undefined ? b.assigneeId : t.assignee_id;
-    if (assignee && assignee !== t.assignee_id && !db.get('SELECT 1 x FROM employees WHERE id=? AND active=1', [assignee]))
-      throw new HttpError(400, 'העובד לא נמצא.');
-    const claimedAt = assignee === t.assignee_id ? t.claimed_at : assignee ? new Date().toISOString() : null;
-    // משימה שהושלמה או עברה לאחראי אחר: השעונים שרצים עליה נעצרים
-    if ((b.status === 'DONE' && t.status !== 'DONE') || assignee !== t.assignee_id) stopAllOnTask(db, t.id);
+    const newcomers = people.filter(p => !oldPeople.includes(p));
+    activeEmployees(newcomers);
     checkProject(b.projectId);
-    db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,assignee_id=?,claimed_at=?,project_id=?,estimate_min=?,done_note=? WHERE id=?', [
-      b.title ?? t.title, b.description === undefined ? t.description : b.description, b.status ?? t.status, b.priority ?? t.priority,
-      b.dueDate === undefined ? t.due_date : b.dueDate, assignee, claimedAt, b.projectId === undefined ? t.project_id : b.projectId,
-      b.estimateMin === undefined ? t.estimate_min : b.estimateMin,
-      b.doneNote === undefined ? t.done_note : b.doneNote || null, t.id,
-    ]);
-    if (depChanged) setDeps(t.id, newDeps);
+    const peopleChanged = people.join() !== oldPeople.join();
+    const waitingBefore = waitingIds();
+    const finished = b.status === 'DONE' && t.status !== 'DONE';
+    // משימה שהושלמה או עברה לארכיון: כל השעונים שרצים עליה נעצרים. אחראי שהוסר: השעון שלו נעצר.
+    if (finished || b.archived) stopAllOnTask(db, t.id);
+    else oldPeople.filter(p => !people.includes(p)).forEach(p => stopTimer(db, p, t.id));
+    const before = editable(t);
+    const next: Record<string, any> = { ...before, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined)) };
+    next.doneNote ||= null;
+    const nowIso = new Date().toISOString();
+    db.tx(() => {
+      db.run('UPDATE tasks SET title=?,description=?,status=?,priority=?,due_date=?,project_id=?,estimate_min=?,done_note=?,color=?,show_from=?,hidden=?,archived_at=?,done_at=? WHERE id=?', [
+        next.title, next.description, next.status, next.priority, next.dueDate, next.projectId, next.estimateMin, next.doneNote, next.color, next.showFrom, next.hidden ? 1 : 0,
+        next.archived ? t.archived_at ?? nowIso : null, next.status !== 'DONE' ? null : finished ? nowIso : t.done_at, t.id,
+      ]);
+      if (peopleChanged) setAssignees(db, t.id, people);
+      if (depChanged) setDeps(t.id, newDeps);
+      const changes = diff(before, next);
+      if (changes) audit(u.id, 'task', t.id, 'update', changes.before, changes.after);
+      if (peopleChanged) audit(u.id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id, assigneeIds: oldPeople }, { assigneeId: people[0] ?? null, assigneeIds: people });
+      if (depChanged) audit(u.id, 'task', t.id, 'dependency', { dependsOnIds: oldDeps }, { dependsOnIds: newDeps });
+    });
     const out = taskFor(t.id, res);
     // משימה שהושלמה: מעדכנים ברקע את סיכום מצב הפרויקט, בלי להעכב את התשובה
-    if (b.status === 'DONE' && t.status !== 'DONE' && out.projectId) requestStatusUpdate(out.projectId, t.id);
-    if (assignee !== t.assignee_id) {
-      audit(me(res).id, 'task', t.id, 'reassign', { assigneeId: t.assignee_id }, { assigneeId: assignee });
-      emitTask(assignee ? 'task:claimed' : 'task:open', out);
-      if (assignee && assignee !== me(res).id && !out.waitingFor) cfg.io?.to(`user:${assignee}`).emit('task:assigned', out);
+    if (finished && out.projectId) requestStatusUpdate(out.projectId, t.id);
+    if (peopleChanged) {
+      emitTask(people.length ? 'task:claimed' : 'task:open', out);
+      if (!out.waitingFor) newcomers.filter(p => p !== u.id).forEach(p => cfg.io?.to(`user:${p}`).emit('task:assigned', out));
     }
-    if (b.status === 'DONE' && t.status !== 'DONE' && t.parent_id) notifyIfSubtasksDone(t.parent_id);
-    if (depChanged) audit(u.id, 'task', t.id, 'dependency', { dependsOnIds: oldDeps }, { dependsOnIds: newDeps });
-    // המשימה שהאחראי שלה הוחלף עכשיו כבר דווחה למעלה
-    announceWaitingChanges(waitingBefore, res, assignee !== t.assignee_id ? t.id : undefined);
+    if (t.parent_id && (finished || b.archived)) notifyIfSubtasksDone(t.parent_id);
+    // המשימה שהאחראים שלה הוחלפו עכשיו כבר דווחה למעלה
+    announceWaitingChanges(waitingBefore, res, peopleChanged ? t.id : undefined);
     // משימה שאחרים מחכים לה הושלמה או נפתחה מחדש: מרעננים את רשימת ההמתנה גם אם נשארו עוד משימות לחכות להן
     if ((out.status === 'DONE') !== (t.status === 'DONE') && db.get('SELECT 1 x FROM task_dependencies WHERE depends_on_id=?', [t.id]))
       cfg.io?.to('all').emit('task:claimed', { id: t.id });
+    touched(t.id);
     res.json(out);
   });
   api.post('/tasks/:id/claim', (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
     if (!t || (blockersOf(t) && !canSeeTask(t, me(res)))) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.archived_at) throw archivedError();
     if (t.status === 'DONE') throw new HttpError(409, 'המשימה כבר הושלמה.');
     const blocker = blockersOf(t);
     if (blocker) throw waitingError(blocker);
@@ -869,36 +1043,58 @@ export function createApp(cfg: AppConfig) {
     audit(me(res).id, 'task', t.id, 'claim', { assigneeId: null }, { assigneeId: me(res).id });
     const out = taskFor(t.id, res);
     emitTask('task:claimed', out);
+    touched(t.id);
     res.json(out);
   });
   api.post('/tasks/:id/release', (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
-    if (!t || !canSeeTask(t, me(res)) || (me(res).role !== 'MANAGER' && t.assignee_id !== me(res).id)) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (!t || !canSeeTask(t, me(res)) || (me(res).role !== 'MANAGER' && !isAssignee(db, t, me(res).id))) throw new HttpError(404, 'המשימה לא נמצאה.');
     if (!t.assignee_id) throw new HttpError(409, 'המשימה כבר פתוחה לכולם.');
+    if (t.archived_at) throw archivedError();
     if (t.status === 'DONE') throw new HttpError(409, 'אי אפשר להחזיר ללוח משימה שהושלמה.');
+    // עובד שמחזיר משימה משותפת יוצא ממנה בלבד; היא נשארת אצל שאר האחראים
+    const rest = assigneesOf(db, t).map(a => a.id).filter(x => x !== me(res).id);
+    if (me(res).role !== 'MANAGER' && rest.length) {
+      stopTimer(db, me(res).id, t.id);
+      setAssignees(db, t.id, rest);
+      audit(me(res).id, 'task', t.id, 'leave');
+      const left = taskFor(t.id, res);
+      emitTask('task:claimed', left);
+      touched(t.id);
+      return void res.json(left);
+    }
     // משימה שחוזרת ללוח מתחילה מחדש ב"לביצוע"
     stopAllOnTask(db, t.id);
-    db.run(`UPDATE tasks SET assignee_id=NULL, claimed_at=NULL, status='TODO' WHERE id=?`, [t.id]);
+    setAssignees(db, t.id, []);
+    db.run(`UPDATE tasks SET status='TODO' WHERE id=?`, [t.id]);
     audit(me(res).id, 'task', t.id, 'release', { assigneeId: t.assignee_id, status: t.status }, { assigneeId: null, status: 'TODO' });
     const out = taskFor(t.id, res);
     emitTask('task:open', out);
+    touched(t.id);
     res.json(out);
   });
   api.post('/tasks/:id/pin', manager, (req, res) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [req.params.id]);
     if (!t) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.archived_at) throw archivedError();
     const pinned = z.object({ pinned: z.boolean().default(true) }).parse(req.body ?? {}).pinned;
     db.run('UPDATE tasks SET pinned=? WHERE id=?', [pinned ? 1 : 0, t.id]);
+    if (pinned !== !!t.pinned) audit(me(res).id, 'task', t.id, 'pin', { pinned: !!t.pinned }, { pinned });
+    // הקפצה מעלה את המשימה לראש הרשימה גם אצל מי שכבר סידר לעצמו סדר ידני
+    if (pinned) for (const o of db.all('SELECT * FROM task_orders')) saveOrder(o.employee_id, [t.id, ...(JSON.parse(o.ids) as string[]).filter(x => x !== t.id)]);
     const out = taskFor(t.id, res);
     // משימה פתוחה שהוקפצה: כל הצוות מקבל התראה
-    if (pinned && !out.waitingFor) cfg.io?.to(t.assignee_id ? `user:${t.assignee_id}` : 'all').emit('task:pinned', out);
+    if (pinned && !out.waitingFor) (out.open ? ['all'] : out.assignees.map(a => `user:${a.id}`)).forEach(room => cfg.io?.to(room).emit('task:pinned', out));
+    touched(t.id);
     res.json(out);
   });
 
   // ---------- פרויקטים ופירוק משימות בעזרת AI ----------
   // ----- מצב הפרויקט: אחוזים מחושבים מהמשימות, וסיכום מילולי ש-AI מעדכן אחרי כל משימה שהושלמה -----
   /** סופרים רק משימות־עלה: משימת אב שפורקה לא נספרת פעם נוספת מעל תתי־המשימות שלה */
-  const LEAF = 'NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)';
+  // משימה שלא הושלמה ונשלחה לארכיון ירדה מהתוכנית; משימה שהושלמה ונשלחה לארכיון עדיין נחשבת כעבודה שנעשתה
+  const LEAF = `(t.archived_at IS NULL OR t.status='DONE')
+    AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id AND (c.archived_at IS NULL OR c.status='DONE'))`;
   function projectProgress(id: string) {
     const today = localDay(new Date());
     const rows = db.all(`SELECT t.status, t.due_date FROM tasks t WHERE t.project_id=? AND ${LEAF}`, [id]);
@@ -1032,8 +1228,8 @@ export function createApp(cfg: AppConfig) {
   const splittableTask = (id: string, res: Response) => {
     const t = db.get('SELECT * FROM tasks WHERE id=?', [id]);
     const u = me(res);
-    if (!t || !canSeeTask(t, u) || !(u.role === 'MANAGER' || t.assignee_id === u.id || (!t.assignee_id && t.created_by_id === u.id)))
-      throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (!t || !canSeeTask(t, u) || !canEditTask(t, u)) throw new HttpError(404, 'המשימה לא נמצאה.');
+    if (t.archived_at) throw archivedError();
     if (t.status === 'DONE') throw new HttpError(409, 'אי אפשר לפרק משימה שהושלמה.');
     return t;
   };
@@ -1047,7 +1243,7 @@ export function createApp(cfg: AppConfig) {
     db, io: () => cfg.io, me, visibleProject, audit, createTask, suggester: () => cfg.ideaSuggester,
     // משימה ממתינה מוסתרת מהעובדים, ולכן לא נשלחת ל-AI בשמם: ההצעה עלולה לחשוף אותה
     taskTitles: (projectId, u) => db.all('SELECT * FROM tasks WHERE project_id=? ORDER BY created_at DESC LIMIT 80', [projectId])
-      .filter(t => canSeeTask(t, u) || !blockersOf(t)).map(t => ({ title: t.title as string, done: t.status === 'DONE' })),
+      .filter(t => !t.archived_at && (canSeeTask(t, u) || !blockersOf(t))).map(t => ({ title: t.title as string, done: t.status === 'DONE' })),
     aiLimiter: rateLimit({
       windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false,
       keyGenerator: (_req, res) => (res as Response).locals.user.id,
@@ -1098,7 +1294,7 @@ export function createApp(cfg: AppConfig) {
     const today = localDay(now);
     const since = new Date(now.getTime() - 30 * 86400_000).toISOString();
     return db.all('SELECT id,name,job_title FROM employees WHERE active=1 ORDER BY name').map(e => {
-      const open = db.get(`SELECT COUNT(*) n, COALESCE(SUM(estimate_min),0) m FROM tasks WHERE assignee_id=? AND status<>'DONE'`, [e.id])!;
+      const open = db.get(`SELECT COUNT(*) n, COALESCE(SUM(estimate_min),0) m FROM tasks t WHERE ${MINE} AND t.status<>'DONE' AND t.archived_at IS NULL`, [e.id, e.id])!;
       const mine = db.all('SELECT * FROM task_time_entries WHERE employee_id=? AND start_at>=?', [e.id, since]);
       const alloc = allocateEntries(db, mine, now);
       const tracked = mine.reduce((s, x) => s + sliceSeconds(alloc.get(x.id)), 0);
@@ -1131,7 +1327,7 @@ export function createApp(cfg: AppConfig) {
         items: z.array(z.object({
           title: z.string().trim().min(1, 'לכל תת־משימה צריכה להיות כותרת').max(200),
           description: z.string().max(2000).nullable().optional(),
-          priority: z.number().int().min(1).max(3).default(2),
+          priority: z.number().int().min(1).max(4).default(2),
           estimateMin: estimateMin.nullable().optional(),
           target: z.enum(['me', 'open']),
         })).min(1, 'לא נבחרו תתי־משימות לשמירה').max(30),
@@ -1152,6 +1348,7 @@ export function createApp(cfg: AppConfig) {
     audit(me(res).id, 'task', t.id, 'split', undefined, { subtasks: ids.length, open: items.filter(i => i.target === 'open').length });
     const created = withTime(ids.map(id => getTask(id)!), me(res).id);
     created.filter(c => c.open).forEach(c => emitTask('task:open', c));
+    touched(t.id);
     res.status(201).json(created);
   });
 
@@ -1164,10 +1361,12 @@ export function createApp(cfg: AppConfig) {
     const blocker = t && blockersOf(t);
     if (blocker) throw canSeeTask(t, me(res)) ? waitingError(blocker) : new HttpError(404, 'המשימה לא נמצאה.');
     startTimer(db, me(res).id, String(req.params.id), pause);
+    touched(String(req.params.id));
     res.json({ running: runningTimers(db, me(res).id), task: taskFor(String(req.params.id), res) });
   });
   api.post('/tasks/:id/timer/stop', (req, res) => {
     if (!stopTimer(db, me(res).id, String(req.params.id))) throw new HttpError(409, 'השעון של המשימה הזו לא רץ.');
+    touched(String(req.params.id));
     res.json({ running: runningTimers(db, me(res).id), task: taskFor(String(req.params.id), res) });
   });
   api.post('/task-timers/decide', (req, res) => {
@@ -1479,7 +1678,14 @@ export function createApp(cfg: AppConfig) {
       throw new HttpError(409, 'לעובד יש היסטוריה במערכת (נוכחות, משימות או בקשות), ולכן אי אפשר למחוק אותו. אפשר להשבית אותו במקום.');
     db.tx(() => {
       // משימות שהוקצו לו חוזרות ללוח הפתוח
-      db.run(`UPDATE tasks SET assignee_id=NULL, claimed_at=NULL, status=CASE WHEN status='DONE' THEN status ELSE 'TODO' END WHERE assignee_id=?`, [e.id]);
+      // משימה משותפת נשארת אצל שאר האחראים
+      for (const t of db.all(`SELECT * FROM tasks t WHERE ${MINE}`, [e.id, e.id])) {
+        const rest = assigneesOf(db, t).map(a => a.id).filter(x => x !== e.id);
+        setAssignees(db, t.id, rest);
+        if (!rest.length && t.status !== 'DONE') db.run(`UPDATE tasks SET status='TODO' WHERE id=?`, [t.id]);
+      }
+      db.run('DELETE FROM task_reads WHERE employee_id=?', [e.id]);
+      db.run('DELETE FROM task_orders WHERE employee_id=?', [e.id]);
       // סרטונים שהוא היה אחראי עליהם נשארים בלי אחראי; העלאות פתוחות שלו מבוטלות
       db.run('UPDATE media_videos SET responsible_id=NULL WHERE responsible_id=?', [e.id]);
       db.run(`UPDATE media_uploads SET state='CANCELLED' WHERE user_id=? AND state='OPEN'`, [e.id]);

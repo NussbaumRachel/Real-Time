@@ -437,11 +437,11 @@ describe('משימות פתוחות לכולם', () => {
     expect(list.map((x: any) => x.id)).not.toContain(t.id);
   });
 
-  it('עובד לא יכול לערוך משימה פתוחה בלי לקחת אותה', async () => {
+  it('עובד לא יכול להתחיל משימה פתוחה בלי לקחת אותה', async () => {
     const { login } = await withSecondEmployee();
     const a = await login('e@test.com');
     const t = (await a.post('/api/tasks').send({ title: 'משימה', open: true }).expect(201)).body;
-    await a.patch(`/api/tasks/${t.id}`).send({ status: 'DOING' }).expect(404);
+    await a.patch(`/api/tasks/${t.id}`).send({ status: 'DOING' }).expect(409);
   });
 
   it('החזרה ללוח: האחראי מחזיר, המשימה חוזרת ל"לביצוע" ונרשמת ביומן', async () => {
@@ -455,7 +455,7 @@ describe('משימות פתוחות לכולם', () => {
     expect(back.status).toBe('TODO');
     expect(back.claimedAt).toBeNull();
     const actions = db.all(`SELECT action FROM audit_log WHERE entity='task' AND entity_id=? ORDER BY created_at`, [t.id]).map(r => r.action);
-    expect(actions).toEqual(['claim', 'release']);
+    expect(actions).toEqual(['claim', 'update', 'release']);
   });
 
   it('עובד אחר לא יכול להחזיר ללוח משימה שאינה שלו', async () => {

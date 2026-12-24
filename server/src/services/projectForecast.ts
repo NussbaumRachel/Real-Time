@@ -161,7 +161,8 @@ export function projectForecast(db: DB, projectId: string, now = new Date()): Fo
   const settings = getSettings(db);
   const rows = db.all(
     `SELECT t.id, t.project_id, t.assignee_id, t.estimate_min FROM tasks t
-     WHERE t.status<>'DONE' AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)`,
+     WHERE t.status<>'DONE' AND t.archived_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id AND (c.archived_at IS NULL OR c.status='DONE'))`,
   );
   const tracked = new Map<string, number>();
   if (rows.length) {

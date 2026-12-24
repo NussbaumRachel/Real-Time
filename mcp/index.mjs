@@ -54,15 +54,15 @@ function pick(list, name, what) {
 const projectId = async name => pick(await api('/projects'), name, 'פרויקט');
 const employeeId = async name => pick(await api('/colleagues'), name, 'עובד');
 
-const PRIORITY = { low: 1, normal: 2, high: 3 };
+const PRIORITY = { low: 1, normal: 2, high: 3, urgent: 4 };
 const priorityName = n => Object.keys(PRIORITY).find(k => PRIORITY[k] === n);
 const brief = t => ({
-  code: t.code, title: t.title, status: t.status, priority: priorityName(t.priority), project: t.projectName, assignee: t.assigneeName,
-  dueDate: t.dueDate, ...(t.overdue && { overdue: true }), ...(t.waitingFor && { waitingFor: t.waitingFor.map(d => d.code) }),
+  code: t.code, title: t.title, status: t.status, priority: priorityName(t.priority), project: t.projectName, assignee: t.assignees.map(a => a.name).join(', ') || null,
+  dueDate: t.dueDate, ...(t.hidden && { hidden: true }), ...(t.showFrom && { showFrom: t.showFrom }), ...(t.overdue && { overdue: true }), ...(t.waitingFor && { waitingFor: t.waitingFor.map(d => d.code) }),
 });
 const full = t => ({
   ...brief(t), description: t.description, doneNote: t.doneNote, estimateMinutes: t.estimateMin, createdBy: t.createdByName, createdAt: t.createdAt,
-  parent: t.parentTitle, subtasks: t.subtasks, dependsOn: t.dependsOn.map(d => ({ code: d.code, title: d.title, done: d.done })),
+  parent: t.parentTitle, subtasks: t.subtasks, checklist: t.checks.map(c => ({ title: c.title, done: c.done })), dependsOn: t.dependsOn.map(d => ({ code: d.code, title: d.title, done: d.done })),
 });
 
 // ---------- הכלים ----------
@@ -80,7 +80,7 @@ const code = z.string().describe('Task code, for example RT-12');
 const status = z.enum(['TODO', 'DOING', 'DONE']);
 const fields = {
   description: z.string().max(2000).optional(),
-  priority: z.enum(['low', 'normal', 'high']).optional(),
+  priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('YYYY-MM-DD'),
   project: z.string().optional().describe('Project name'),
   estimateMinutes: z.number().int().min(1).max(6000).optional(),

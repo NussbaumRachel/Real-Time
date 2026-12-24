@@ -4,6 +4,7 @@ import { useLoad, useSocketEvent } from '../util';
 import { useToast } from '../toast';
 import type { Me } from '../App';
 import { Modal } from './TaskTimers';
+import type { NewTaskDraft } from './tasks/model';
 import { Attachment, FileList, MAX_FILE_MB, fmtSize, tooBig } from './Files';
 import { ChatConversation, ChatMessage, isViewingChat, setActiveChat } from '../chatState';
 import '../chat.css';
@@ -63,7 +64,7 @@ function MessageFiles({ files }: { files: Attachment[] }) {
   );
 }
 
-export default function Chat({ me, focusChatId, onFocusHandled }: { me: Me; focusChatId?: string | null; onFocusHandled?: () => void }) {
+export default function Chat({ me, focusChatId, onFocusHandled, onNewTask }: { me: Me; focusChatId?: string | null; onFocusHandled?: () => void; onNewTask: (d: NewTaskDraft) => void }) {
   const notify = useToast();
   const { data: convs, reload, error } = useLoad<ChatConversation[]>(() => api('/chat/conversations'), []);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -130,7 +131,7 @@ export default function Chat({ me, focusChatId, onFocusHandled }: { me: Me; focu
       </section>
 
       {active
-        ? <Conversation key={active.id} me={me} conv={active} onBack={() => setActiveId(null)} onChanged={reload} />
+        ? <Conversation key={active.id} me={me} conv={active} onBack={() => setActiveId(null)} onChanged={reload} onNewTask={onNewTask} />
         : (
           <section className="chat-pane card chat-placeholder">
             <span className="material-symbols-outlined" aria-hidden>forum</span>
@@ -143,8 +144,15 @@ export default function Chat({ me, focusChatId, onFocusHandled }: { me: Me; focu
   );
 }
 
+/** השורה הראשונה הופכת לכותרת, והודעה ארוכה נשמרת במלואה בתיאור */
+function taskFromMessage(m: ChatMessage): NewTaskDraft {
+  const body = m.body.trim(), first = body.split('\n')[0].trim();
+  const title = first.length > 120 ? `${first.slice(0, 117)}…` : first;
+  return { title, description: title === body ? '' : body.slice(0, 2000), source: `${m.authorName}: "${body.length > 400 ? `${body.slice(0, 400)}…` : body}"` };
+}
+
 /** חלון השיחה: הודעות, טעינת הודעות קודמות, כתיבה וצירוף קבצים (כפתור, הדבקה או גרירה) */
-function Conversation({ me, conv, onBack, onChanged }: { me: Me; conv: ChatConversation; onBack: () => void; onChanged: () => void }) {
+function Conversation({ me, conv, onBack, onChanged, onNewTask }: { me: Me; conv: ChatConversation; onBack: () => void; onChanged: () => void; onNewTask: (d: NewTaskDraft) => void }) {
   const notify = useToast();
   const [msgs, setMsgs] = useState<ChatMessage[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -306,6 +314,11 @@ function Conversation({ me, conv, onBack, onChanged }: { me: Me; conv: ChatConve
                     )}
                     {m.body && <p><Linkify text={m.body} /></p>}
                     <MessageFiles files={m.attachments} />
+                    {m.body && (
+                      <button type="button" className="cm-task" onClick={() => onNewTask(taskFromMessage(m))} title="פתיחת משימה חדשה עם תוכן ההודעה">
+                        <span className="material-symbols-outlined" style={{ fontSize: 15 }} aria-hidden>add_task</span>משימה מההודעה
+                      </button>
+                    )}
                   </div>
                 )}
             </div>

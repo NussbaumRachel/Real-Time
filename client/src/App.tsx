@@ -22,7 +22,7 @@ import { isViewingChat, type ChatMessage } from './chatState';
 import SharePage from './views/media/SharePage';
 import AnalogClock from './views/AnalogClock';
 import { Modal } from './views/TaskTimers';
-import type { TaskComment } from './views/TaskPage';
+import type { NewTaskDraft, TaskComment } from './views/tasks/model';
 
 export interface Me { id: string; name: string; email: string; role: 'EMPLOYEE' | 'MANAGER'; videoPerms?: string[] }
 
@@ -158,6 +158,9 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [questions, setQuestions] = useState<(TaskComment & { taskTitle: string })[]>([]);
   const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
   const clearFocus = useCallback(() => setFocusTaskId(null), []);
+  // משימה שנפתחת מהודעה בצ'אט: הטופס במסך המשימות נפתח עם הפרטים מההודעה
+  const [taskDraft, setTaskDraft] = useState<NewTaskDraft | null>(null);
+  const clearDraft = useCallback(() => setTaskDraft(null), []);
   setDesktopUser(me.id); // לפני קריאת ההעדפה: היא נשמרת לכל משתמש בנפרד
   const [notifPerm, setNotifPerm] = useState(desktopPermission());
   const [notifWanted, setNotifWanted] = useState(desktopWanted());
@@ -243,7 +246,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   useSocketEvent('video:mention', useCallback((p: any) => { notify(`🎬 ${p.authorName} הזכיר/ה אותך בסרטון "${p.videoTitle}"`); }, [notify]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { alertUser(p.message, { err: true, tag: 'shift:autoclosed', target: { tab: 'requests' } }); bump(); }, [alertUser, bump]));
 
-  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, 'attendance-log': AttendanceLog, payroll: Payroll, admin: Admin, claude: ClaudeConnect, videos: Library }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void }>;
+  const View = { clock: Clock, me: Dashboard, tasks: Tasks, projects: Projects, reports: Reports, 'task-time': TaskTimeReport, requests: Requests, team: Team, 'attendance-log': AttendanceLog, payroll: Payroll, admin: Admin, claude: ClaudeConnect, videos: Library }[tab as 'clock'] as ComponentType<{ me: Me; stamp: number; focusTaskId?: string | null; onFocusHandled?: () => void; taskDraft?: NewTaskDraft | null; onDraftHandled?: () => void; onNavigate?: (tab: string) => void }>;
   return (
     <>
       <aside>
@@ -279,8 +282,8 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
       </aside>
       <main className={tab === 'chat' ? 'main-chat' : undefined}>
         {tab === 'chat'
-          ? <Chat me={me} focusChatId={focusChatId} onFocusHandled={clearChatFocus} />
-          : <View me={me} stamp={stamp} focusTaskId={focusTaskId} onFocusHandled={clearFocus} />}
+          ? <Chat me={me} focusChatId={focusChatId} onFocusHandled={clearChatFocus} onNewTask={d => { setTaskDraft(d); setTab('tasks'); }} />
+          : <View me={me} stamp={stamp} focusTaskId={focusTaskId} onFocusHandled={clearFocus} taskDraft={taskDraft} onDraftHandled={clearDraft} onNavigate={setTab} />}
       </main>
       {allDone && !question && (
         <Modal title="כל תתי־המשימות הושלמו 🎉" onClose={() => setAllDone(null)}>

@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>דמו: עיצוב חדש למשימות</title>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* אותם צבעים כמו באתר (client/src/styles.css) */
+:root{--bg:#f6faf7;--p:#fff;--p2:#edf5ef;--p3:#e3eee6;--b:#cfe0d5;--b2:#e4ede7;--t:#18221c;--m:#45574c;--o-line:#6b7d72;
+--a:#1b6b49;--a-d:#0e422b;--a-c:#e3f3eb;--a2:#b8923a;--a2-c:#fdf3dc;--a2-d:#594309;--g:#2f855a;--g-c:#e2f5ea;--g-d:#185234;
+--o:#c27c0e;--o-c:#ffeedb;--o-d:#5f410c;--r:#c53030;--r-c:#fde8e8;--r-d:#8b1e1e;
+--c-red:#d2483f;--c-orange:#e08a2c;--c-yellow:#d9b81f;--c-green:#3f9a63;--c-blue:#3b78b8;--c-purple:#8259b0}
+*{box-sizing:border-box;margin:0}
+body{font-family:Heebo,"Segoe UI",Arial,sans-serif;background:var(--bg);color:var(--t);line-height:1.5;display:flex;min-height:100vh;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+.i{width:1em;height:1em;font-size:19px;display:inline-block;vertical-align:-.2em;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.li>.i{color:var(--m)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+aside{width:212px;background:var(--p);border-inline-end:1px solid var(--b);padding:20px 14px;position:sticky;top:0;height:100vh;flex-shrink:0}
+aside b{display:block;padding:0 10px 16px;border-bottom:1px solid var(--b);margin-bottom:14px;font-size:18px}
+aside span.n{display:flex;gap:12px;align-items:center;min-height:42px;padding:0 12px;border-radius:8px;color:var(--m);font-weight:600;font-size:15px}
+aside span.n.on{background:var(--a-c);color:var(--a-d);box-shadow:inset -4px 0 0 var(--a)}
+main{flex:1;min-width:0;padding:24px 32px 120px;max-width:1360px}
+
+/* סרגל הדמו: לא חלק מהמוצר */
+.demo{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;background:#26352c;color:#eaf3ed;border-radius:12px;padding:10px 14px;margin-bottom:22px;font-size:13px}
+.demo b{color:#f0cf85}.demo select,.demo button{background:#35473c;border:1px solid #4d6355;color:#fff;border-radius:7px;padding:4px 10px;min-height:32px;cursor:pointer}
+.demo button:hover,.demo button[aria-pressed=true]{background:#4d6355}.demo .sp{margin-inline-start:auto}
+.marks .nw::after{content:"חדש";font-size:10px;line-height:1.5;font-weight:700;color:var(--a2-d);background:var(--a2-c);border:1px solid #e9d29a;border-radius:5px;padding:0 4px;margin-inline-start:5px;white-space:nowrap}
+
+.top{display:flex;align-items:end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+h1{font-size:28px;line-height:36px}.sub{color:var(--m);font-size:14px}
+.btn{border:1px solid transparent;background:var(--a);color:#fff;border-radius:8px;min-height:36px;padding:0 14px;font-weight:600;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:background .12s,border-color .12s}
+.btn:hover{background:var(--a-d)}.btn.gh{background:var(--p);color:var(--t);border-color:var(--b)}.btn.gh:hover{background:var(--p2);border-color:var(--a)}
+.btn.lg{min-height:42px;padding:0 18px;font-size:15px}.btn.on{background:var(--a-c);border-color:var(--a);color:var(--a-d)}.btn:disabled{opacity:.5;cursor:default}
+.btn.bad:hover{background:var(--r-c);border-color:var(--r);color:var(--r-d)}
+input,select,textarea{background:var(--p);border:1px solid var(--b);border-radius:8px;min-height:38px;padding:6px 10px;font-size:14px;width:100%;min-width:0}
+input:hover,select:hover,textarea:hover{border-color:var(--o-line)}textarea{resize:vertical}
+label{display:flex;flex-direction:column;gap:3px;font-size:12.5px;font-weight:500;color:var(--m)}label>*{color:var(--t);font-weight:400}
+
+.auto{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px;font-size:13.5px;color:var(--m)}
+.auto a{display:inline-flex;gap:6px;align-items:center;color:var(--o-d);background:var(--o-c);border-radius:8px;padding:5px 11px;font-weight:500;text-decoration:none;cursor:pointer}
+.auto a:hover{text-decoration:underline}
+
+.bar{display:flex;gap:10px;margin-top:18px;align-items:center;flex-wrap:wrap}.bar>*{width:auto}
+.bar .q{flex:1 1 240px;position:relative}.bar .q input{padding-inline-start:38px}.bar .q .i{position:absolute;inset-inline-start:11px;top:9px;color:var(--o-line)}
+.bar .sort{flex-direction:row;align-items:center;margin-inline-start:auto}
+details.pop{position:relative}details.pop>summary{list-style:none}details.pop>summary::-webkit-details-marker{display:none}
+.popb{position:absolute;z-index:20;top:44px;inset-inline-start:0;background:var(--p);border:1px solid var(--b);border-radius:12px;box-shadow:0 14px 40px rgba(20,50,35,.16);padding:16px;width:250px;display:grid;gap:12px}
+.n1{background:var(--a);color:#fff;border-radius:99px;min-width:18px;padding:0 5px;font-size:11px;text-align:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.chip{border:1px solid var(--a);background:var(--a-c);color:var(--a-d);border-radius:99px;padding:2px 11px;font-size:13px;cursor:pointer}.chip:hover{background:var(--p)}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--b);margin-top:18px;align-items:end;flex-wrap:wrap}
+.tabs>button{background:none;border:0;border-bottom:3px solid transparent;padding:8px 2px;color:var(--m);font-weight:500;font-size:15px;cursor:pointer}
+.tabs>button[aria-selected=true]{color:var(--a-d);border-color:var(--a);font-weight:700}.tabs small{color:var(--m);font-variant-numeric:tabular-nums;margin-inline-start:4px}
+.views{margin-inline-start:auto;display:flex;align-items:center;gap:2px;padding-bottom:6px;font-size:13px;color:var(--m);flex-wrap:wrap}
+.views button{background:none;border:0;border-radius:7px;padding:5px 10px;cursor:pointer;color:var(--m);font-size:13.5px}
+.views button:hover{background:var(--p3)}.views button[aria-pressed=true]{background:var(--a);color:#fff;font-weight:600}
+
+/* ===== קבוצות ושורות ===== */
+.grp{margin-top:20px}
+.gh1{display:flex;align-items:center;gap:9px;padding:0 4px 7px;min-height:34px}.gh1 h2{font-size:15px;font-weight:700}.gh1 .c{color:var(--m);font-size:13px;font-variant-numeric:tabular-nums}
+.gh1.late h2{color:var(--r-d)}.gh1 button{background:none;border:0;border-radius:6px;color:var(--a);cursor:pointer;padding:3px;display:inline-flex}.gh1 button:hover{background:var(--p3)}
+.gh1 small{color:var(--m)}.off{background:var(--o-c);color:var(--o-d);border-radius:6px;padding:0 7px;font-size:12px}
+.rows{background:var(--p);border:1px solid var(--b);border-radius:12px;box-shadow:0 2px 10px rgba(27,107,73,.05);min-height:46px}
+.empty{color:var(--m);font-size:13.5px;padding:12px 18px}.rows .row~.empty{display:none}
+.row{position:relative;border-bottom:1px solid var(--b2);background:var(--p)}
+.row:first-child{border-radius:11px 11px 0 0}.row:last-of-type{border-bottom:0;border-radius:0 0 11px 11px}.row:only-of-type{border-radius:11px}
+/* פס הצבע: מה שהמשתמש סימן */
+.row::before{content:"";position:absolute;inset-block:0;inset-inline-start:0;width:4px;background:var(--rc,transparent);border-start-start-radius:inherit;border-end-start-radius:inherit}
+.head{display:grid;grid-template-columns:18px 28px 46px minmax(180px,1fr) 84px 98px 92px 56px 88px 20px;gap:0 10px;align-items:center;padding:9px 14px;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:pan-y;border-radius:inherit}
+.head:hover{background:var(--p2)}.head:hover .grip{opacity:1}
+.grip{stroke-width:3;opacity:.35;color:var(--o-line);cursor:grab;font-size:18px;transition:opacity .12s}
+.ck{width:24px;height:24px;border-radius:50%;border:2px solid var(--o-line);background:var(--p);cursor:pointer;display:grid;place-items:center;padding:0;color:transparent;transition:background .12s,border-color .12s}
+.ck .i{font-size:15px;stroke-width:3.2}.ck:hover{border-color:var(--g);color:var(--g)}.ck.on{background:var(--g);border-color:var(--g);color:#fff}
+.code{font-size:12.5px;color:var(--m);direction:ltr;text-align:right;font-variant-numeric:tabular-nums}
+.tt{min-width:0}.ttl{all:unset;font-weight:600;font-size:15px;line-height:1.35;cursor:pointer;overflow-wrap:anywhere}.ttl:focus-visible{outline:2px solid var(--a);outline-offset:3px;border-radius:3px}
+.meta{font-size:12.5px;color:var(--m);display:flex;gap:2px 12px;flex-wrap:wrap;align-items:center}.meta .i{font-size:15px}
+.meta .bdg{display:inline-flex;gap:3px;align-items:center}.meta .new{color:var(--a2-d);background:var(--a2-c);border-radius:6px;padding:0 6px;font-weight:600}
+.meta .wt{color:var(--o-d);background:var(--o-c);border-radius:6px;padding:0 6px}
+.pin{color:var(--r);font-size:17px;fill:currentColor}
+.av{display:flex}.av span{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;font-weight:700;border:2px solid var(--p);margin-inline-start:-7px;background:var(--p3);color:var(--a-d)}.av span:first-child{margin-inline-start:0}
+.take{font-size:12.5px;font-weight:600;color:var(--a-d);background:var(--a-c);border:1px solid var(--a);border-radius:7px;cursor:pointer;padding:2px 6px;white-space:nowrap}.take:hover{background:var(--a);color:#fff}
+.due{font-size:13.5px;line-height:1.3;font-variant-numeric:tabular-nums}.due small{display:block;color:var(--m);font-size:12px}.due.late{color:var(--r-d);font-weight:600}.due.late small{color:var(--r-d);font-weight:400}
+.tm{font-size:12.5px;color:var(--m);font-variant-numeric:tabular-nums}.tm button{border:0;background:none;padding:0;cursor:pointer;display:inline-flex;gap:3px;align-items:center;color:inherit;border-radius:5px}.tm button:hover{color:var(--a)}
+.tm .run{color:var(--a);font-weight:700}.tm i{display:block;height:3px;border-radius:3px;background:var(--p3);margin-top:3px;overflow:hidden}.tm i u{display:block;height:100%;background:var(--a)}.tm i u.ov{background:var(--r)}
+.pr{font-size:12.5px;color:var(--m);white-space:nowrap}.pr.p2{color:var(--o-d);background:var(--o-c)}.pr.p3{color:#fff;background:var(--r);font-weight:600}.pr.p2,.pr.p3{border-radius:6px;padding:1px 8px;justify-self:start}
+select.st{min-height:28px;height:28px;padding:0 9px;border-radius:99px;font-size:12.5px;font-weight:600;border-color:transparent;background:var(--p3);cursor:pointer;appearance:none;text-align:center;text-align-last:center}
+select.st.DOING{background:var(--a2-c);color:var(--a2-d)}select.st.DONE{background:var(--g-c);color:var(--g-d)}select.st:hover{border-color:currentColor}
+.chev{color:var(--m);transition:transform .16s}.open>.head .chev{transform:rotate(180deg)}
+.row.dn .ttl{text-decoration:line-through;color:var(--m);font-weight:500}
+.row.open{z-index:1;box-shadow:0 0 0 1px var(--a),0 10px 30px rgba(27,107,73,.12);border-radius:11px!important}.row.open>.head{background:var(--p2);border-end-start-radius:0;border-end-end-radius:0}
+
+/* ===== גרירה ===== */
+.dragging,.dragging *{cursor:grabbing!important}
+.row.drag{background:var(--a-c);box-shadow:inset 0 0 0 2px var(--a);border-radius:8px!important}.row.drag>*{visibility:hidden}.row.drag>.body{display:none}.row.drag::before{display:none}
+.ghost{position:fixed;z-index:99;pointer-events:none;border-radius:10px;box-shadow:0 18px 44px rgba(14,66,43,.28);border:1px solid var(--a);opacity:.97;rotate:-.6deg}
+.ghost .body{display:none}.ghost .head{background:var(--p)}
+
+/* ===== המשימה הפתוחה ===== */
+.body{padding:16px 18px 18px;display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:18px 28px;border-top:1px solid var(--b)}
+.body>.full{grid-column:1/-1}.acts{display:flex;gap:7px;flex-wrap:wrap}.acts .btn{min-height:32px;padding:0 11px;font-size:13px;font-weight:500}.acts .btn .i{font-size:17px}
+.f{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.f .w{grid-column:1/-1}.f .w2{grid-column:span 2}
+fieldset{border:0;padding:0;min-width:0}fieldset:disabled input,fieldset:disabled select,fieldset:disabled textarea{background:var(--bg);color:var(--m)}
+h3{font-size:14px;font-weight:700;display:flex;align-items:center;gap:7px;margin-bottom:8px}h3 small{font-weight:400;color:var(--m)}
+.sec{margin-top:20px}.tog{display:flex;gap:6px;flex-wrap:wrap}.tog button{border:1px solid var(--b);background:var(--p);border-radius:99px;padding:3px 11px;cursor:pointer;font-size:13px}.tog button[aria-pressed=true]{background:var(--a-c);border-color:var(--a);color:var(--a-d);font-weight:600}.tog button:hover{border-color:var(--a)}
+.sw{display:flex;gap:5px;min-height:38px;align-items:center}.sw button{width:20px;height:20px;flex-shrink:0;border-radius:50%;border:1px solid var(--b);background:var(--c,var(--p));cursor:pointer;padding:0}.sw button[aria-pressed=true]{outline:2px solid var(--t);outline-offset:2px}
+.sw button.no{background:linear-gradient(135deg,var(--p) 46%,var(--r) 46% 54%,var(--p) 54%)}
+.li{display:flex;gap:9px;align-items:center;padding:5px 0;font-size:14px}.li .ck{width:20px;height:20px}.li .ck .i{font-size:13px}.li.x span{text-decoration:line-through;color:var(--m)}
+.li button.lk{all:unset;cursor:pointer;color:var(--a);font-weight:500}.li button.lk:hover{text-decoration:underline}
+.addl{display:flex;gap:8px;margin-top:6px}.addl .btn{flex-shrink:0}
+.pg{height:5px;border-radius:5px;background:var(--p3);overflow:hidden;margin-bottom:6px}.pg u{display:block;height:100%;background:var(--g);transition:width .2s}
+.msgs{display:grid;gap:8px;max-height:270px;overflow:auto;padding:2px}.msg{background:var(--p2);border-radius:10px;padding:7px 11px;font-size:14px;justify-self:start;max-width:92%}.msg.me{background:var(--a-c);justify-self:end}.msg.q{box-shadow:inset -3px 0 0 var(--a2)}
+.msg small{color:var(--m);display:block;font-size:12px}
+.hist{font-size:13px;color:var(--m)}.hist summary{cursor:pointer;font-weight:600;color:var(--t);padding:4px 0}.hist div{padding:3px 0;border-top:1px solid var(--b2)}
+.note{background:var(--o-c);color:var(--o-d);border-radius:9px;padding:9px 13px;font-size:13.5px;display:flex;gap:9px;align-items:center;flex-wrap:wrap}.note.ok{background:var(--a-c);color:var(--a-d)}.note .btn{min-height:30px;font-size:13px}
+.note label{flex-direction:row;align-items:center;gap:7px;width:100%;font-size:14px}.note input[type=checkbox]{width:17px;min-height:17px;height:17px}
+.muted{color:var(--m);font-size:13px}
+.newt{background:var(--p);border:1px solid var(--a);border-radius:12px;padding:18px;margin-top:16px;box-shadow:0 10px 30px rgba(27,107,73,.1)}.newt .btns{display:flex;gap:9px;margin-top:14px}
+
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin-top:20px}
+.tile{border:1px solid var(--b);border-radius:12px;padding:16px;text-align:start;cursor:pointer;background:color-mix(in srgb,var(--a) calc(var(--l)*17%),var(--p))}.tile.dk{color:#fff}.tile:hover{border-color:var(--a-d);box-shadow:0 6px 20px rgba(27,107,73,.16)}
+.tile b{display:block;font-size:15px}.tile strong{font-size:34px;line-height:1.25;font-variant-numeric:tabular-nums}.tile span{font-size:13px;display:block}
+#toast{position:fixed;bottom:24px;inset-inline:0;margin:auto;width:max-content;max-width:92vw;background:#26352c;color:#fff;border-radius:10px;padding:10px 16px;font-size:14px;display:flex;gap:14px;align-items:center;box-shadow:0 12px 36px rgba(0,0,0,.25);z-index:120}#toast[hidden]{display:none}#toast button{background:none;border:0;color:#f0cf85;font-weight:700;cursor:pointer}
+
+@media(max-width:1180px){aside{display:none}main{padding:20px 18px 120px}}
+@media(max-width:980px){.head{grid-template-columns:18px 30px minmax(0,1fr) auto 22px;gap:4px 9px}.code,.tm{display:none}.tt{grid-column:3}.head .who{grid-column:3;grid-row:2;display:flex;align-items:center}.head .due{grid-column:4;grid-row:2;text-align:end}.head .prc{grid-column:4;grid-row:1;justify-self:end}.head .stc{grid-column:3/5;grid-row:3;justify-self:start}.head .chev{grid-column:5;grid-row:1}.head .ck{grid-row:1}.body{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){.f{grid-template-columns:repeat(2,minmax(0,1fr))}.head{grid-template-columns:28px minmax(0,1fr) auto 20px;gap:6px 9px;padding:10px 12px}.grip{display:none}.head .ck,.head>span:empty{grid-column:1}.tt{grid-column:2/4}.head .who{grid-column:2;grid-row:2}.head .due{grid-column:3/5}.due small{display:inline;margin-inline-start:5px}.head .stc{grid-column:2;grid-row:3}.head .prc{grid-column:3/5;grid-row:3}.head .chev{grid-column:4}.f .w2{grid-column:1/-1}.bar .sort{margin:0}.views{margin:0}.popb{width:230px}h1{font-size:24px}.body{padding:14px 12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body class="marks">
+<aside aria-hidden="true"><b>שעון נוכחות</b>
+<span class="n"><svg class="i" data-i="schedule"></svg>שעון</span><span class="n"><svg class="i" data-i="summarize"></svg>הדשבורד שלי</span><span class="n on"><svg class="i" data-i="task_alt"></svg>משימות</span><span class="n"><svg class="i" data-i="forum"></svg>צ'אט</span><span class="n"><svg class="i" data-i="folder_open"></svg>פרויקטים</span><span class="n"><svg class="i" data-i="bar_chart"></svg>דוחות</span><span class="n"><svg class="i" data-i="timer"></svg>זמן משימות</span><span class="n"><svg class="i" data-i="event_note"></svg>בקשות</span></aside>
+<main id="app"></main>
+<div id="toast" role="status" hidden></div>
+<script>
+'use strict';
+// דמו עצמאי: כל הנתונים מומצאים ונשמרים רק בזיכרון של הדף. שום דבר לא נשלח לשרת.
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const IC = {
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  subdirectory_arrow_left: 'M19 4v10H6M10 9.5L5.5 14l4.5 4.5',
+  checklist: 'M3 7l2 2 3.5-4M3 16l2 2 3.5-4M12 7h9M12 16h9',
+  account_tree: 'M3 4h7v6H3zM14 14h7v6h-7zM6.5 10v7H14',
+  attach_file: 'M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L14.5 7',
+  mark_chat_unread: 'M13 4H4v13h3v4l4.5-4H20v-6M19 3.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4',
+  chat_bubble: 'M4 4h16v13h-8.5L7 21v-4H4z',
+  lock: 'M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11',
+  pause_circle: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M10 9v6M14 9v6',
+  play_circle: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M10 8.5l5.5 3.5-5.5 3.5z',
+  auto_awesome: 'M10 4l1.8 5.2L17 11l-5.2 1.8L10 18l-1.8-5.2L3 11l5.2-1.8zM18.5 3v4M16.5 5h4M18.5 17v4M16.5 19h4',
+  sync_problem: 'M12 3l9.5 17h-19zM12 9.5v5M12 17.3v.2',
+  hourglass_top: 'M6 3h12M6 21h12M7.5 3v4L12 12l4.5-5V3M7.5 21v-4L12 12l4.5 5v4',
+  unarchive: 'M3 4h18v4H3zM5 8v12h14V8M12 17v-6M9.5 13L12 10.5l2.5 2.5',
+  archive: 'M3 4h18v4H3zM5 8v12h14V8M9.5 12h5',
+  play_arrow: 'M8 5l11 7-11 7z',
+  local_fire_department: 'M12 21a6.5 6.5 0 0 1-6.5-6.5C5.5 10 9.5 8.5 9.5 3c4 1.5 5.5 5 5 7.5 1-.3 1.7-1.2 2-2.2 1.3 1.7 2 3.7 2 6.2A6.5 6.5 0 0 1 12 21z',
+  person_search: 'M10 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7M3 20c0-3.5 2.5-6 7-6M17 14a3 3 0 1 1 0 6 3 3 0 0 1 0-6M19.2 19.2L22 22',
+  undo: 'M9 6L4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3',
+  visibility: 'M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12M12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5',
+  visibility_off: 'M4 4l16 16M9 6c1-.3 2-.5 3-.5 6.5 0 10 6.5 10 6.5a17 17 0 0 1-3.2 3.9M6 7.5A17 17 0 0 0 2 12s3.5 6.5 10 6.5c1.5 0 2.8-.3 4-.8',
+  event_busy: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4M9.5 13l5 5M14.5 13l-5 5',
+  event_note: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4M8 14h8M8 17.5h5',
+  forum: 'M3 4h13v10H8l-5 4zM20 9v12l-4-3H9',
+  check_circle: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M8 12.5l3 3 5-6',
+  task_alt: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M8 12.5l3 3 5-6',
+  radio_button_unchecked: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18',
+  draft: 'M6 3h8l5 5v13H6zM14 3v5h5',
+  add: 'M12 5v14M5 12h14',
+  schedule: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18M12 7v5.5l3.5 2',
+  timer: 'M12 6a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15M12 10v4M9.5 2.5h5',
+  search: 'M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13M15.5 15.5L21 21',
+  tune: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5',
+  drag_indicator: 'M9 5.5v.01M15 5.5v.01M9 12v.01M15 12v.01M9 18.5v.01M15 18.5v.01',
+  expand_more: 'M6 9.5l6 6 6-6',
+  summarize: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h4',
+  folder_open: 'M3 19V5h6l2 2.5h9V11M3 19l3.5-8H22l-3.5 8z',
+  bar_chart: 'M5 20v-8M12 20V5M19 20v-11',
+};
+const ic = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true"><path d="${IC[n]}"/></svg>`;
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const day = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + n); return iso(d); };
+const at = s => new Date(s + 'T12:00:00');
+const TODAY = day(0);
+
+// ---------- קבועים ----------
+const ST = { TODO: 'לביצוע', DOING: 'בתהליך', DONE: 'הושלם' };
+const PR = ['נמוכה', 'רגילה', 'גבוהה', 'דחוף'];
+const PROJ = ['מערכת גמ"ח כלים', 'אתר ישיבת אור החיים', 'שעון נוכחות'];
+const COLORS = { red: 'אדום', orange: 'כתום', yellow: 'צהוב', green: 'ירוק', blue: 'כחול', purple: 'סגול' };
+const U = {
+  m: { name: 'דבורה כהן', role: 'M' }, y: { name: 'יוסף לוי' }, r: { name: 'מרים שפירא' }, a: { name: 'אברהם פרידמן' },
+};
+const ini = u => U[u].name.split(' ').map(w => w[0]).join('');
+const VIEWS = { list: 'רשימה', status: 'סטטוס', person: 'אחראי', project: 'פרויקט', time: 'ציר זמן', load: 'עומסים' };
+const SORTS = { manual: 'סדר ידני (גרירה)', due: 'תאריך יעד', prio: 'עדיפות', created: 'חדשות קודם' };
+
+// ---------- תאריך עברי, שבתות וחגים ----------
+const heb = s => {
+  const p = new Intl.DateTimeFormat('he-u-ca-hebrew', { day: 'numeric', month: 'long' }).formatToParts(at(s));
+  const n = +p.find(x => x.type === 'day').value, m = p.find(x => x.type === 'month').value;
+  const l = n === 15 ? 'טו' : n === 16 ? 'טז' : ['', 'י', 'כ', 'ל'][Math.floor(n / 10)] + ['', 'א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט'][n % 10];
+  return (l.length > 1 ? l[0] + '״' + l[1] : l + '׳') + ' ' + m;
+};
+const HOLY = { 'Tishri 1': 'ראש השנה', 'Tishri 2': 'ראש השנה', 'Tishri 10': 'יום כיפור', 'Tishri 15': 'סוכות', 'Tishri 22': 'שמחת תורה', 'Nisan 15': 'פסח', 'Nisan 21': 'שביעי של פסח', 'Sivan 6': 'שבועות' };
+const notWork = s => {
+  if (!s) return '';
+  if (at(s).getDay() === 6) return 'שבת';
+  const p = new Intl.DateTimeFormat('en-u-ca-hebrew', { day: 'numeric', month: 'long' }).formatToParts(at(s));
+  return HOLY[p.find(x => x.type === 'month').value + ' ' + p.find(x => x.type === 'day').value] || '';
+};
+const greg = s => { const d = at(s); return `${d.getDate()}.${d.getMonth() + 1}`; };
+const wday = s => at(s).toLocaleDateString('he-IL', { weekday: 'long' });
+const hm = sec => { const m = Math.floor(sec / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+const hms = s => { s = Math.floor(s); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+const now = () => new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+
+// ---------- נתוני דוגמה ----------
+let S, ui, undoSnap = null;
+const seed = () => {
+  let n = 40;
+  const T = o => ({ id: 't' + ++n, code: 'RT-' + n, desc: '', status: 'TODO', prio: 1, project: '', who: [], due: '', showFrom: '', hidden: false, archived: false, color: '', deps: [], checks: [], est: 0, spent: 0, run: 0, pinned: false, msgs: [], unread: [], hist: [{ at: 'לפני 3 ימים', by: 'm', tx: 'פתיחת המשימה' }], by: 'm', note: '', doneAt: '', parent: '', files: [], source: '', ...o });
+  const t = [
+    T({ title: 'לתקן את חישוב ימי האיחור בהחזרת כלי', prio: 3, project: PROJ[0], who: ['y'], due: day(-2), color: 'red', status: 'DOING', est: 180, spent: 7920, pinned: true, desc: 'כשההחזרה חלה בשבת או בחג, לא סופרים את היום הזה כאיחור.', checks: [{ t: 'לשחזר את התקלה', d: true }, { t: 'לתקן את החישוב', d: true }, { t: 'להוסיף בדיקה לחול המועד', d: false }], msgs: [{ by: 'm', tx: 'הגבאי התקשר שוב, זה מפריע להם לעבוד.', at: '09:12' }, { by: 'r', to: 'y', tx: 'האם זה משפיע גם על מסך הלקוח?', at: '10:05' }], unread: ['y', 'm'] }),
+    T({ title: 'לעצב את מסך ההזמנות מחדש', prio: 2, project: PROJ[0], who: ['r', 'y'], due: day(0), color: 'purple', est: 300, spent: 5400, status: 'DOING', checks: [{ t: 'סקיצה', d: true }, { t: 'התאמה לנייד', d: false }] }),
+    T({ title: 'לבדוק את טופס ההרשמה בכל הדפדפנים', project: PROJ[1], who: [], due: day(1), est: 90 }),
+    T({ title: 'להוסיף תפילות לפי זמני היום לדף הבית', project: PROJ[1], who: ['y'], due: day(3), prio: 2, est: 240, color: 'blue' }),
+    T({ title: 'להכין מדריך שימוש קצר לעובדים', project: PROJ[2], who: ['a'], due: day(5) }),
+    T({ title: 'להעלות את האתר לאוויר', project: PROJ[1], who: ['y'], prio: 2, due: day(8) }),
+    T({ title: 'לשלוח חשבונית לחודש כסלו', who: ['a'], due: day(2), color: 'green' }),
+    T({ title: 'לחדש את תעודת האבטחה', project: PROJ[2], who: ['y'], due: day(30), showFrom: day(20) }),
+    T({ title: 'להוסיף ייצוא לאקסל בדוח השעות', project: PROJ[2], hidden: true, who: ['r'], prio: 0 }),
+    T({ title: 'לסדר את תיקיית הקבצים של הפרויקט', prio: 0, who: ['m'] }),
+    T({ title: 'לעדכן את הלוגו בכותרת', project: PROJ[1], who: ['r'], status: 'DONE', doneAt: day(-1), due: day(-1), est: 60, spent: 2700, note: 'הוחלף בכל המסכים, גם בנייד.' }),
+    T({ title: 'לאסוף דרישות מהגבאים', project: PROJ[0], who: ['a'], status: 'DONE', doneAt: day(-20) }),
+    T({ title: 'לבחור ספק הודעות קוליות', who: ['m'], archived: true }),
+  ];
+  t[5].deps = [t[2].id, t[3].id];
+  return t;
+};
+const reset = () => {
+  S = { tasks: seed(), orders: {}, seq: 53 };
+  ui = { user: 'm', q: '', who: '', status: '', prio: '', due: '', project: '', sort: 'manual', tab: 'board', view: 'list', open: new Set(), det: new Set(), draft: {}, form: null, box: null, conflict: null, marks: true };
+  try { Object.assign(ui, JSON.parse(localStorage.getItem('rt-demo-view') || '{}')); } catch { /* אחסון חסום */ }
+  if (!VIEWS[ui.view]) ui.view = 'list';
+};
+const T = id => S.tasks.find(t => t.id === id);
+const isM = () => U[ui.user].role === 'M';
+
+// ---------- כללים ----------
+const waitsFor = t => (t.status === 'TODO' ? t.deps.map(T).filter(d => d && d.status !== 'DONE' && !d.archived) : []);
+const mineOr = t => t.who.includes(ui.user) || t.by === ui.user;
+const visible = t => {
+  if (isM() || t.by === ui.user) return true;
+  if (waitsFor(t).length) return false;
+  return t.who.includes(ui.user) || !t.who.length;
+};
+const canEdit = t => isM() || mineOr(t);
+const later = t => t.showFrom > TODAY && t.status !== 'DONE';
+const onBoard = t => !t.archived && !t.hidden && !later(t) && !waitsFor(t).length;
+const inTab = (t, tab) => (tab === 'archive' ? t.archived : tab === 'hidden' ? !t.archived && !onBoard(t) : onBoard(t));
+const late = t => t.due && t.due < TODAY && t.status !== 'DONE';
+const spent = t => t.spent + (t.run ? (Date.now() - t.run) / 1000 : 0);
+const kids = t => S.tasks.filter(x => x.parent === t.id && visible(x));
+
+const cmp = {
+  due: (a, b) => (a.due || '9').localeCompare(b.due || '9'), prio: (a, b) => b.prio - a.prio || cmp.due(a, b), created: (a, b) => +b.code.slice(3) - +a.code.slice(3),
+};
+/** הסדר הידני אישי לכל משתמש; משימה חדשה נכנסת למעלה */
+const order = () => {
+  const o = (S.orders[ui.user] ||= S.tasks.map(t => t.id));
+  S.tasks.forEach(t => { if (!o.includes(t.id)) o.unshift(t.id); });
+  return o;
+};
+const sorted = list => {
+  if (ui.sort === 'manual') { const o = order(); return [...list].sort((a, b) => o.indexOf(a.id) - o.indexOf(b.id)); }
+  return [...list].sort((a, b) => b.pinned - a.pinned || cmp[ui.sort](a, b));
+};
+const filtered = () => S.tasks.filter(t => {
+  if (!visible(t) || !inTab(t, ui.tab)) return false;
+  const words = ui.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = [t.code, t.title, t.desc, t.project, ...t.who.map(w => U[w].name)].join(' ').toLowerCase();
+  if (!words.every(w => hay.includes(w))) return false;
+  if (ui.who && !(ui.who === 'me' ? t.who.includes(ui.user) : ui.who === 'none' ? !t.who.length : t.who.includes(ui.who))) return false;
+  if (ui.status && t.status !== ui.status || ui.prio !== '' && t.prio !== +ui.prio || ui.project && t.project !== ui.project) return false;
+  if (ui.due === 'late' && !late(t) || ui.due === 'today' && t.due !== TODAY || ui.due === 'week' && !(t.due >= TODAY && t.due <= day(7)) || ui.due === 'none' && t.due) return false;
+  return !(ui.tab === 'board' && ui.view !== 'list' && t.status === 'DONE' && t.doneAt < day(-14));
+});
+
+/** קבוצות לפי התצוגה. set: מה משתנה במשימה כשגוררים אותה לקבוצה (מחזיר הודעת שגיאה אם אסור) */
+const groups = list => {
+  const v = ui.tab === 'board' ? ui.view : 'list';
+  const by = (key, title, test, extra = {}) => ({ key, title, items: list.filter(test), ...extra });
+  if (v === 'status') return Object.entries(ST).map(([k, l]) => by(k, l, t => t.status === k, { set: t => setStatus(t, k), pre: { status: k } }));
+  if (v === 'project') return [...PROJ, ''].map(p => by('p' + p, p || 'בלי פרויקט', t => t.project === p, { set: t => edit(t, 'project', p), pre: { project: p }, ratio: true }));
+  if (v === 'person') return [...Object.keys(U).filter(u => isM() || u === ui.user || list.some(t => t.who[0] === u)), ''].map(u => by('u' + u, u ? U[u].name : 'פתוחות לכולם', t => (t.who[0] || '') === u, {
+    set: t => (isM() ? edit(t, 'who', u ? [u, ...t.who.slice(1).filter(x => x !== u)] : []) : 'רק מנהל יכול להעביר משימה לעובד אחר'), pre: { who: u ? [u] : [] } }));
+  if (v === 'time') {
+    list = list.filter(t => t.status !== 'DONE' || t.due >= TODAY);
+    const g = [by('late', 'באיחור', late, { late: true, set: () => 'אי אפשר לגרור לתאריך שעבר' })].filter(x => x.items.length);
+    for (let i = 0; i <= 14; i++) {
+      const d = day(i), x = by('d' + d, i === 0 ? 'היום' : i === 1 ? 'מחר' : wday(d), t => t.due === d, { sub: `${heb(d)} · ${greg(d)}`, off: notWork(d), set: t => edit(t, 'due', d), pre: { due: d } });
+      if (x.items.length || i < 2) g.push(x);
+    }
+    const f = by('later', 'בהמשך', t => t.due > day(14), { set: () => 'כדי לדחות לתאריך רחוק, פותחים את המשימה ובוחרים תאריך' });
+    if (f.items.length) g.push(f);
+    g.push(by('nodate', 'בלי תאריך יעד', t => !t.due, { set: t => edit(t, 'due', ''), pre: { due: '' } }));
+    return g;
+  }
+  return [by('all', '', () => true)];
+};
+
+// ---------- שינויים ----------
+const NAMES = { title: 'כותרת', desc: 'תיאור', prio: 'עדיפות', project: 'פרויקט', who: 'אחראים', due: 'תאריך יעד', showFrom: 'הצגה מתאריך', color: 'צבע', deps: 'תלות', est: 'הערכת זמן', note: 'מה בוצע' };
+const show = (k, v) => (k === 'prio' ? PR[v] : k === 'who' ? v.map(u => U[u].name).join(', ') || 'פתוחה לכולם' : k === 'deps' ? v.map(id => T(id).code).join(', ') || 'אין' : k === 'color' ? COLORS[v] || 'בלי' : k === 'est' ? hm(v * 60) : (k === 'due' || k === 'showFrom') && v ? greg(v) : v || 'ריק');
+const log = (t, tx) => t.hist.unshift({ at: now(), by: ui.user, tx });
+const snap = () => { undoSnap = JSON.stringify({ S, sort: ui.sort }); };
+function edit(t, k, v) {
+  if (JSON.stringify(t[k]) === JSON.stringify(v)) return;
+  if (!canEdit(t)) return 'אפשר לערוך רק משימות שלך';
+  log(t, k === 'desc' || k === 'note' ? `${NAMES[k]} עודכן` : `${NAMES[k]}: ${show(k, t[k])} ← ${show(k, v)}`);
+  t[k] = v;
+}
+function setStatus(t, s) {
+  if (t.status === s) return;
+  if (!canEdit(t)) return 'אפשר לשנות רק משימות שלך';
+  if (s !== 'TODO' && waitsFor(t).length) return `המשימה ממתינה לסיום ${waitsFor(t).map(d => d.code).join(', ')}`;
+  log(t, `סטטוס: ${ST[t.status]} ← ${ST[s]}`);
+  t.status = s;
+  t.doneAt = s === 'DONE' ? TODAY : '';
+  if (s === 'DONE' && t.run) { t.spent = spent(t); t.run = 0; }
+}
+let tt;
+const toast = (m, undo) => {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(m)}</span>${undo ? '<button data-a="undo">ביטול</button>' : ''}`;
+  el.hidden = false; clearTimeout(tt); tt = setTimeout(() => (el.hidden = true), 6000);
+};
+/** מריץ שינוי עם אפשרות ביטול; fn מחזיר מחרוזת = סירוב */
+const act = (fn, msg) => {
+  const before = JSON.stringify({ S, sort: ui.sort });
+  const free = S.tasks.filter(t => waitsFor(t).length).map(t => t.id);
+  const err = fn();
+  if (typeof err === 'string') toast(err);
+  else {
+    if (err?.msg) msg = err.msg;
+    undoSnap = before;
+    const opened = free.map(T).filter(t => t && !waitsFor(t).length && t.status === 'TODO');
+    toast(opened.length ? `${msg ? msg + '. ' : ''}נפתחה המשימה "${opened[0].title}"` : msg || 'נשמר', true);
+  }
+  draw();
+};
+
+// ---------- תצוגה ----------
+const opts = (o, v, all) => (all ? `<option value="">${all}</option>` : '') + (Array.isArray(o) ? o.map(x => [x, x]) : Object.entries(o)).map(([k, l]) => `<option value="${esc(k)}"${String(v) === String(k) ? ' selected' : ''}>${esc(l)}</option>`).join('');
+const users = () => Object.fromEntries(Object.entries(U).map(([k, u]) => [k, u.name]));
+
+function rowHTML(t) {
+  const ed = canEdit(t), w = waitsFor(t), op = ui.open.has(t.id), ck = t.checks, k = kids(t), par = t.parent && T(t.parent);
+  const over = t.est && spent(t) > t.est * 60;
+  const badges = [
+    par && `<span class="bdg">${ic('subdirectory_arrow_left')}${esc(par.title)}</span>`, t.project && `<span>${esc(t.project)}</span>`,
+    ck.length && `<span class="bdg" title="סעיפים שבוצעו">${ic('checklist')}${ck.filter(c => c.d).length}/${ck.length}</span>`,
+    k.length && `<span class="bdg" title="תתי־משימות שהושלמו">${ic('account_tree')}${k.filter(x => x.status === 'DONE').length}/${k.length}</span>`,
+    t.files.length && `<span class="bdg">${ic('attach_file')}${t.files.length}</span>`,
+    t.unread.includes(ui.user) ? `<span class="new bdg">${ic('mark_chat_unread')}הודעה חדשה</span>` : t.msgs.length && `<span class="bdg">${ic('chat_bubble')}${t.msgs.length}</span>`,
+    w.length && `<span class="wt">ממתינה ל־${w.map(d => d.code).join(', ')}</span>`, t.hidden && '<span class="wt">הוסתרה ידנית</span>', later(t) && `<span class="wt">תוצג מ־${greg(t.showFrom)}</span>`,
+  ].filter(Boolean);
+  return `<div class="row${op ? ' open' : ''}${t.status === 'DONE' ? ' dn' : ''}" data-id="${t.id}" style="${t.color ? `--rc:var(--c-${t.color})` : ''}">
+  <div class="head">
+    ${ic('drag_indicator', 'grip')}
+    ${t.archived ? '<span></span>' : `<button class="ck${t.status === 'DONE' ? ' on' : ''}" data-a="done" ${ed ? '' : 'disabled'} aria-pressed="${t.status === 'DONE'}" aria-label="סימון בוצע: ${esc(t.title)}">${ic('check')}</button>`}
+    <span class="code">${t.code}</span>
+    <div class="tt"><button class="ttl" data-k="ttl${t.id}" aria-expanded="${op}">${t.pinned ? ic('local_fire_department', 'pin') + ' ' : ''}${esc(t.title)}</button><div class="meta">${badges.join('')}</div></div>
+    <div class="who">${t.who.length ? `<div class="av">${t.who.map(u => `<span title="${U[u].name}">${ini(u)}<span class="sr">${U[u].name}</span></span>`).join('')}</div>` : t.status === 'DONE' || t.archived ? '' : `<button class="take" data-a="take" ${w.length ? 'disabled' : ''}>אני לוקח/ת</button>`}</div>
+    <div class="due${late(t) ? ' late' : ''}">${t.due ? `${late(t) ? 'באיחור · ' : t.due === TODAY ? 'היום · ' : t.due === day(1) ? 'מחר · ' : ''}${greg(t.due)}<small>${heb(t.due)}</small>` : '<small>בלי תאריך</small>'}</div>
+    <div class="tm">${t.who.includes(ui.user) && t.status !== 'DONE' && !t.archived && !w.length ? `<button data-a="timer" aria-label="${t.run ? 'עצירת' : 'הפעלת'} שעון">${ic(t.run ? 'pause_circle' : 'play_circle')}<span class="${t.run ? 'run' : ''}" data-tick="${t.id}">${t.run ? hms(spent(t)) : hm(spent(t))}</span></button>` : spent(t) || t.est ? hm(spent(t)) : ''}${t.est ? ` / ${hm(t.est * 60)}<i><u class="${over ? 'ov' : ''}" style="width:${Math.min(100, spent(t) / t.est / .6)}%"></u></i>` : ''}</div>
+    <span class="pr prc p${t.prio}">${PR[t.prio]}</span>
+    <div class="stc">${t.archived ? `<button class="take" data-a="restore">שחזור</button>` : `<select class="st ${t.status}" data-f="status" data-k="st${t.id}" aria-label="סטטוס" ${ed ? '' : 'disabled'}>${opts(ST, t.status)}</select>`}</div>
+    ${ic('expand_more', 'chev')}
+  </div>${op ? bodyHTML(t) : ''}</div>`;
+}
+
+function boxHTML(t) {
+  const b = ui.box;
+  if (!b || b.id !== t.id) return '';
+  if (b.type === 'split') return `<div class="note ok full"><b>${ic('auto_awesome')} פירוק לתתי־משימות (הצעת AI לדוגמה)</b>${b.items.map((x, i) => `<label><input type="checkbox" data-split="${i}" ${x.on ? 'checked' : ''}>${esc(x.t)} · ${hm(x.est * 60)}</label>`).join('')}<button class="btn" data-a="split-ok">הוספת המסומנות</button><button class="btn gh" data-a="box-x">ביטול</button></div>`;
+  if (b.type === 'advise') return `<div class="note ok full"><b>${ic('auto_awesome')} הצעת AI לדוגמה: ${U[b.u].name}</b><span>${b.n} משימות פתוחות, העומס הנמוך בצוות.</span><button class="btn" data-a="advise-ok">לשייך</button><button class="btn gh" data-a="box-x">לא עכשיו</button></div>`;
+  return `<div class="note full"><span>כבר רץ שעון על "${esc(T(b.other).title)}". מה לעשות איתו?</span><button class="btn" data-a="timer-swap">להשהות אותו</button><button class="btn gh" data-a="timer-both">להמשיך במקביל</button></div>`;
+}
+
+function bodyHTML(t) {
+  const ed = canEdit(t), w = waitsFor(t), dis = ed && !t.archived ? '' : 'disabled', K = f => `data-f="${f}" data-k="${f}${t.id}"`;
+  const dr = k => esc(ui.draft[k + t.id] || ''), DK = k => `data-d="${k}${t.id}" data-k="${k}${t.id}"`;
+  const k = kids(t), done = t.checks.filter(c => c.d).length, off = notWork(t.due);
+  const free = S.tasks.filter(x => x !== t && !x.archived && x.status !== 'DONE' && !t.deps.includes(x.id) && x.id !== t.parent && visible(x));
+  const cf = ui.conflict && ui.conflict.id === t.id ? ui.conflict : null;
+  const b = (a, i, l, c = '') => `<button class="btn gh ${c}" data-a="${a}">${ic(i)}${l}</button>`;
+  return `<div class="body">
+  ${cf ? `<div class="note full" role="alert"><span>${ic('sync_problem')} <b>${U[cf.by].name}</b> שינתה את תאריך היעד ל־${greg(cf.val)} בזמן שהמשימה הייתה פתוחה אצלך. שום דבר לא נדרס.</span><button class="btn" data-a="cf-theirs">לקבל את השינוי</button><button class="btn gh" data-a="cf-mine">להשאיר את שלי</button></div>` : ''}
+  ${w.length ? `<div class="note full">${ic('hourglass_top')}<span>המשימה מוסתרת מהעובדים עד שיושלמו: ${w.map(d => `<b>${d.code} ${esc(d.title)}</b>`).join(', ')}.</span></div>` : ''}
+  <div class="acts full">${t.archived ? b('restore', 'unarchive', 'שחזור מהארכיון') : ed ? [
+    t.status === 'TODO' && !w.length && b('start', 'play_arrow', '<span class="nw">התחלתי</span>'),
+    b('pin', 'local_fire_department', t.pinned ? 'ביטול הקפצה' : 'הקפצה', t.pinned ? 'on' : ''),
+    t.status !== 'DONE' && b('split', 'auto_awesome', 'פירוק עם AI'), isM() && t.status !== 'DONE' && b('advise', 'person_search', 'הצעת עובד'),
+    t.who.length && t.status !== 'DONE' && b('release', 'undo', 'החזרה לכולם'),
+    b('hide', t.hidden ? 'visibility' : 'visibility_off', `<span class="nw">${t.hidden ? 'החזרה ללוח' : 'הסתרה עד שרלוונטי'}</span>`),
+    b('archive', 'archive', '<span class="nw">לארכיון</span>', 'bad')].filter(Boolean).join('') : '<span class="muted">רק מנהל, האחראים או מי שפתח את המשימה יכולים לערוך. אפשר להשתתף בשיחה.</span>'}</div>
+  ${boxHTML(t)}
+  <div>
+    <fieldset ${dis} class="f">
+      <label class="w">כותרת<input ${K('title')} value="${esc(t.title)}" maxlength="200"></label>
+      <label class="w">תיאור<textarea ${K('desc')} rows="2">${esc(t.desc)}</textarea></label>
+      <label>תאריך יעד<input type="date" ${K('due')} value="${t.due}"></label>
+      <label>עדיפות<select ${K('prio')}>${opts(PR.map((x, i) => [i, x]).reduce((o, [i, x]) => ({ ...o, [i]: x }), {}), t.prio)}</select></label>
+      <label>הערכת זמן (שעות)<input type="number" min="0" step="0.25" ${K('est')} value="${t.est ? t.est / 60 : ''}"></label>
+      ${off ? `<div class="note w">${ic('event_busy')}תאריך היעד חל ב${off}. אפשר להשאיר, זו רק התראה.</div>` : ''}
+      <label class="w2">פרויקט<select ${K('project')}>${opts(PROJ, t.project, 'ללא')}</select></label>
+      <div class="w"><label><span class="nw">אחראים (אפשר כמה)</span></label><div class="tog">${Object.entries(U).map(([u, x]) => `<button type="button" data-a="who" data-v="${u}" aria-pressed="${t.who.includes(u)}" ${isM() ? '' : 'disabled'}>${x.name}</button>`).join('')}</div></div>
+      <label><span class="nw">להציג רק מתאריך</span><input type="date" ${K('showFrom')} value="${t.showFrom}"></label>
+      <div><label><span class="nw">צבע</span></label>${swatches(t.color, 'color')}</div>
+      <div class="w"><label>תופיע רק אחרי שיושלמו<select data-f="adddep" data-k="dep${t.id}"><option value="">בחירת משימה…</option>${free.map(x => `<option value="${x.id}">${x.code} · ${esc(x.title)}</option>`).join('')}</select></label>${t.deps.length ? `<div class="chips">${t.deps.map(id => `<button type="button" class="chip" data-a="deldep" data-v="${id}" title="הסרת התלות">${T(id).status === 'DONE' ? '✓ ' : ''}${T(id).code} ${esc(T(id).title)} ✕</button>`).join('')}</div>` : ''}</div>
+      ${t.status === 'DONE' ? `<label class="w">מה בוצע (לא חובה)<textarea ${K('note')} rows="2">${esc(t.note)}</textarea></label>` : ''}
+    </fieldset>
+    ${t.source ? `<p class="muted sec">${ic('forum')} <span class="nw">נפתחה מהודעה בצ'אט:</span> ${esc(t.source)}</p>` : ''}
+  </div>
+  <div>
+    <h3><span class="nw">סעיפים קטנים</span>${t.checks.length ? `<small>${done}/${t.checks.length}</small>` : ''}</h3>
+    ${t.checks.length ? `<div class="pg"><u style="width:${done / t.checks.length * 100}%"></u></div>` : ''}
+    ${t.checks.map((c, i) => `<div class="li${c.d ? ' x' : ''}"><button class="ck${c.d ? ' on' : ''}" data-a="check" data-v="${i}" aria-pressed="${c.d}" aria-label="${esc(c.t)}" ${dis}>${ic('check')}</button><span>${esc(c.t)}</span></div>`).join('')}
+    ${dis ? '' : `<form class="addl" data-s="check"><input ${DK('c')} value="${dr('c')}" placeholder="סעיף חדש" aria-label="סעיף חדש" maxlength="200"><button class="btn gh">הוספה</button></form>`}
+    ${k.length ? `<div class="sec"><h3>תתי־משימות<small>${k.filter(x => x.status === 'DONE').length}/${k.length}</small></h3>${k.map(x => `<div class="li${x.status === 'DONE' ? ' x' : ''}">${ic(x.status === 'DONE' ? 'check_circle' : 'radio_button_unchecked')}<button class="lk" data-a="goto" data-v="${x.id}">${esc(x.title)}</button><small class="muted">${x.who.map(u => U[u].name).join(', ') || 'פתוחה לכולם'}</small></div>`).join('')}</div>` : ''}
+    <div class="sec"><h3>שיחה על המשימה</h3>
+      <div class="msgs">${t.msgs.map(m => `<div class="msg${m.by === ui.user ? ' me' : ''}${m.to ? ' q' : ''}"><small>${U[m.by].name}${m.to ? ` שואל/ת את ${U[m.to].name}` : ''} · ${m.at}</small>${esc(m.tx)}</div>`).join('') || '<p class="muted">עדיין אין הודעות.</p>'}</div>
+      ${t.files.map(f => `<div class="li">${ic('draft')}<span>${esc(f)}</span></div>`).join('')}
+      <form data-s="msg" style="margin-top:8px;display:grid;gap:8px"><textarea ${DK('m')} rows="2" aria-label="הודעה חדשה" placeholder="הערה או שאלה…">${dr('m')}</textarea>
+      <div class="addl" style="margin:0"><select ${DK('to')} aria-label="למי">${opts(Object.fromEntries(Object.entries(users()).filter(([u]) => u !== ui.user).map(([u, n]) => [u, 'שאלה אל ' + n])), ui.draft['to' + t.id], 'הערה לכולם')}</select>
+      <label class="btn gh" style="flex-direction:row;font-weight:600">${ic('attach_file')}קובץ<input type="file" class="sr" data-f="file"></label><button class="btn">שליחה</button></div></form></div>
+  </div>
+  <details class="hist full pop" data-det="h${t.id}" ${ui.det.has('h' + t.id) ? 'open' : ''}><summary><span class="nw">היסטוריית שינויים</span> (${t.hist.length})</summary>${t.hist.map(h => `<div>${h.at} · <b>${U[h.by].name}</b> · ${esc(h.tx)}</div>`).join('')}</details>
+  </div>`;
+}
+
+const swatches = (v, a) => `<div class="sw"><button type="button" class="no" data-a="${a}" data-v="" aria-pressed="${!v}" aria-label="בלי צבע"></button>${Object.entries(COLORS).map(([c, l]) => `<button type="button" style="--c:var(--c-${c})" data-a="${a}" data-v="${c}" aria-pressed="${v === c}" aria-label="${l}" title="${l}"></button>`).join('')}</div>`;
+function formHTML() {
+  const f = ui.form, F = n => `data-n="${n}" data-k="n${n}"`;
+  return `<form class="newt" data-s="new">${f.source ? `<div class="note ok" style="margin-bottom:12px">${ic('forum')}הפרטים מולאו מהודעה בצ'אט. אפשר לשנות הכול.</div>` : ''}<div class="f">
+  <label class="w">מה צריך לעשות?<input ${F('title')} value="${esc(f.title)}" required maxlength="200"></label>
+  <label class="w">תיאור<textarea ${F('desc')} rows="2">${esc(f.desc)}</textarea></label>
+  <label>תאריך יעד<input type="date" ${F('due')} value="${f.due}"></label><label>עדיפות<select ${F('prio')}>${opts({ ...PR }, f.prio)}</select></label>
+  <label>פרויקט<select ${F('project')}>${opts(PROJ, f.project, 'ללא')}</select></label><label>הערכת זמן (שעות)<input type="number" min="0" step="0.25" ${F('est')} value="${f.est}"></label>
+  <label><span class="nw">להציג רק מתאריך</span><input type="date" ${F('showFrom')} value="${f.showFrom}"></label>
+  <div><label><span class="nw">צבע</span></label>${swatches(f.color, 'ncolor')}</div>
+  <div class="w"><label>למי</label><div class="tog">${Object.entries(U).filter(([u]) => isM() || u === ui.user).map(([u, x]) => `<button type="button" data-a="nwho" data-v="${u}" aria-pressed="${f.who.includes(u)}">${x.name}</button>`).join('')}<button type="button" data-a="nwho" data-v="" aria-pressed="${!f.who.length}">פתוחה לכולם</button></div></div>
+  <div class="w"><label>תופיע רק אחרי שיושלמו<select data-nf="dep" data-k="ndep"><option value="">בחירת משימה…</option>${S.tasks.filter(x => !x.archived && x.status !== 'DONE' && !f.deps.includes(x.id) && visible(x)).map(x => `<option value="${x.id}">${x.code} · ${esc(x.title)}</option>`).join('')}</select></label>
+    ${f.deps.length ? `<div class="chips">${f.deps.map(id => `<button type="button" class="chip" data-a="ndeldep" data-v="${id}" title="הסרת התלות">${T(id).code} ${esc(T(id).title)} ✕</button>`).join('')}</div>` : ''}</div>
+  <div class="w"><label><span class="nw">סעיפים קטנים</span></label>${f.checks.map((c, i) => `<div class="li">${ic('radio_button_unchecked')}<span>${esc(c)}</span><button type="button" class="lk" data-a="ndelck" data-v="${i}" aria-label="הסרת הסעיף ${esc(c)}">✕</button></div>`).join('')}
+    <div class="addl"><input ${F('ck')} value="${esc(f.ck)}" placeholder="סעיף חדש, ואז Enter" aria-label="סעיף חדש" maxlength="200"><button type="button" class="btn gh" data-a="naddck">הוספה</button></div></div></div>
+  <div class="btns"><button class="btn">פתיחת המשימה</button><button type="button" class="btn gh" data-a="new-x">ביטול</button></div></form>`;
+}
+
+function loadHTML(list) {
+  const w = [1, 1, 2, 3];
+  const tiles = [...Object.keys(U).filter(u => isM() || u === ui.user), ''].map(d => { const o = list.filter(t => (d ? t.who.includes(d) : !t.who.length) && t.status !== 'DONE'), l = o.filter(late).length; return { d, n: o.length, l, u: o.filter(t => t.prio === 3).length, s: o.reduce((a, t) => a + w[t.prio], 0) + 2 * l }; });
+  const max = Math.max(12, ...tiles.map(x => x.s));
+  return `<p class="muted" style="margin-top:18px">רק משימות פתוחות. משימה דחופה שווה 3, גבוהה 2, אחרת 1, ועוד 2 אם היא באיחור. לחיצה מציגה את המשימות.</p><div class="tiles">${tiles.map(x => { const l = Math.ceil(x.s / max * 5); return `<button class="tile${l > 2 ? ' dk' : ''}" style="--l:${l}" data-a="tile" data-v="${x.d}"><b>${x.d ? U[x.d].name : 'פתוחות לכולם'}</b><strong>${x.n}</strong><span>פתוחות${x.u ? ` · ${x.u} דחופות` : ''}${x.l ? ` · ${x.l} באיחור` : ''}</span></button>`; }).join('')}</div>`;
+}
+
+function render() {
+  const f = document.activeElement, fk = f?.dataset?.k, sel = fk && 'selectionStart' in f ? (() => { try { return [f.selectionStart, f.selectionEnd]; } catch { return null; } })() : null;
+  const list = sorted(filtered()), vis = S.tasks.filter(visible), cnt = tab => vis.filter(t => inTab(t, tab)).length;
+  const X = { q: ui.q && `"${ui.q}"`, who: ui.who && ({ me: 'שלי', none: 'לא משויך' }[ui.who] || U[ui.who].name), status: ST[ui.status], prio: ui.prio !== '' && 'עדיפות ' + PR[ui.prio], due: { late: 'באיחור', today: 'היום', week: 'השבוע', none: 'בלי תאריך' }[ui.due], project: ui.project };
+  const chips = Object.entries(X).filter(([, v]) => v), more = ['status', 'prio', 'due', 'project'].filter(k => ui[k] !== '').length;
+  const V = k => `data-v1="${k}" data-k="v${k}"`;
+  document.body.classList.toggle('marks', ui.marks);
+  $('#app').innerHTML = `
+  <div class="demo"><b>דמו</b><span>הנתונים לדוגמה בלבד</span><label style="flex-direction:row;align-items:center;color:inherit">צפייה בתור <select ${V('user')} style="width:auto">${opts({ m: 'דבורה כהן (מנהלת)', y: 'יוסף לוי', r: 'מרים שפירא', a: 'אברהם פרידמן' }, ui.user)}</select></label>
+    <button data-a="marks" aria-pressed="${ui.marks}">סימון "חדש"</button><span class="sp">הדמיה:</span><button data-a="sim-msg">הודעה חדשה מגיעה</button><button data-a="sim-cf">עריכה במקביל</button><button data-a="sim-chat">משימה מהודעת צ'אט</button><button data-a="reset">איפוס</button></div>
+  <div class="top"><div><h1>משימות</h1><p class="sub">לחיצה פותחת משימה. לחיצה וגרירה מעבירה אותה למקום אחר.</p></div><button class="btn lg" data-a="new">${ic('add')}משימה חדשה</button></div>
+  <div class="auto"><span class="nw">דורש טיפול:</span>${isM() ? '<a data-a="auto">' + ic('event_note') + '2 בקשות חופשה מחכות לאישור</a><a data-a="auto">' + ic('schedule') + 'משמרת אחת לא נסגרה אתמול</a>' : '<a data-a="auto">' + ic('schedule') + 'המשמרת שלך מאתמול לא נסגרה</a>'}${S.tasks.some(t => t.unread.includes(ui.user) && visible(t)) ? `<a data-a="unread">${ic('mark_chat_unread')}הודעות חדשות במשימות</a>` : ''}</div>
+  ${ui.form ? formHTML() : ''}
+  <div class="bar" role="search"><div class="q">${ic('search')}<input type="search" ${V('q')} value="${esc(ui.q)}" placeholder="חיפוש בכותרת, תיאור, פרויקט או שם" aria-label="חיפוש"></div>
+    <select ${V('who')} aria-label="אחראי">${opts({ me: 'שלי', none: 'לא משויך', ...users() }, ui.who, 'כל האחראים')}</select>
+    <details class="pop" data-det="more" ${ui.det.has('more') ? 'open' : ''}><summary class="btn gh">${ic('tune')}סינון נוסף${more ? `<span class="n1">${more}</span>` : ''}</summary><div class="popb">
+      <label>סטטוס<select ${V('status')}>${opts(ST, ui.status, 'הכול')}</select></label><label>עדיפות<select ${V('prio')}>${opts({ ...PR }, ui.prio, 'הכול')}</select></label>
+      <label>תאריך יעד<select ${V('due')}>${opts({ late: 'באיחור', today: 'היום', week: 'השבוע', none: 'בלי תאריך' }, ui.due, 'הכול')}</select></label><label>פרויקט<select ${V('project')}>${opts(PROJ, ui.project, 'הכול')}</select></label></div></details>
+    <label class="sort"><span class="nw">מיון</span><select ${V('sort')} style="width:auto">${opts(SORTS, ui.sort)}</select></label></div>
+  ${chips.length ? `<div class="chips">${chips.map(([k, v]) => `<button class="chip" data-a="unf" data-v="${k}" title="הסרת הסינון">${esc(v)} ✕</button>`).join('')}<button class="chip" data-a="unfall">ניקוי הכול</button></div>` : ''}
+  <div class="tabs" role="tablist">${[['board', 'בלוח', ''], ['hidden', 'מוסתרות וממתינות', 'nw'], ['archive', 'ארכיון', 'nw']].map(([k, l, c]) => `<button role="tab" data-a="tab" data-v="${k}" aria-selected="${ui.tab === k}"><span class="${c}">${l}</span><small>${cnt(k)}</small></button>`).join('')}
+    ${ui.tab === 'board' ? `<div class="views"><span class="nw">קיבוץ:</span>${Object.entries(VIEWS).map(([k, l]) => `<button data-a="view" data-v="${k}" aria-pressed="${ui.view === k}">${l}</button>`).join('')}</div>` : ''}</div>
+  <div id="list">${ui.tab === 'board' && ui.view === 'load' ? loadHTML(list) : groups(list).map(g => `<section class="grp">${g.title ? `<header class="gh1${g.late ? ' late' : ''}"><h2>${esc(g.title)}</h2>${g.sub ? `<small>${g.sub}</small>` : ''}${g.off ? `<span class="off">${g.off}</span>` : ''}<span class="c">${g.ratio ? `${g.items.filter(t => t.status === 'DONE').length}/${g.items.length} הושלמו` : g.items.length}</span>${g.pre ? `<button data-a="new" data-pre='${esc(JSON.stringify(g.pre)).replace(/'/g, '&#39;')}' aria-label="משימה חדשה ב${esc(g.title)}" title="משימה חדשה כאן">${ic('add')}</button>` : ''}</header>` : ''}
+    <div class="rows" data-g="${esc(g.key)}">${g.items.map(rowHTML).join('')}<p class="empty">${g.key === 'all' ? (chips.length ? 'אין משימות שמתאימות לסינון.' : 'אין משימות כאן.') : 'אין משימות. אפשר לגרור לכאן.'}</p></div></section>`).join('')}</div>
+  ${ui.view !== 'list' && ui.tab === 'board' ? '<p class="muted" style="margin-top:12px">משימות שהושלמו לפני יותר מ־14 ימים מוצגות רק ב"רשימה".</p>' : ''}`;
+  if (fk) { const n = $(`[data-k="${CSS.escape(fk)}"]`); if (n) { n.focus({ preventScroll: true }); if (sel && sel[0] != null) try { n.setSelectionRange(...sel); } catch { /* שדה בלי סמן */ } } }
+  try { localStorage.setItem('rt-demo-view', JSON.stringify({ view: ui.view })); } catch { /* אחסון חסום */ }
+}
+// ציור מחדש מחכה לשחרור העכבר, אחרת הכפתור שלוחצים עליו מתחלף באמצע הלחיצה
+let ptr = false, pend = false;
+const draw = () => { if (ptr || drag?.on) pend = true; else { pend = false; setTimeout(render); } };
+
+// ---------- פעולות ----------
+const start = (t, pause) => { S.tasks.forEach(x => { if (pause && x.run && x.who.includes(ui.user)) { x.spent = spent(x); x.run = 0; } }); t.run = Date.now(); if (t.status === 'TODO') setStatus(t, 'DOING'); ui.box = null; };
+const newForm = pre => { ui.form = { title: '', desc: '', due: '', prio: 1, project: ui.project || '', est: '', showFrom: '', color: '', deps: [], checks: [], ck: '', who: [ui.user], source: '', status: 'TODO', ...pre }; };
+const A = {
+  done: t => act(() => setStatus(t, t.status === 'DONE' ? 'TODO' : 'DONE'), t.status === 'DONE' ? 'המשימה נפתחה מחדש' : 'הושלם'),
+  start: t => act(() => setStatus(t, 'DOING'), 'התחלת לעבוד על המשימה'),
+  take: t => act(() => { log(t, `${U[ui.user].name} לקח/ה את המשימה`); t.who = [ui.user]; }, 'המשימה עברה לאחריותך'),
+  release: t => act(() => { log(t, 'הוחזרה ללוח הפתוח'); t.who = []; }, 'המשימה פתוחה שוב לכולם'),
+  timer: t => {
+    if (t.run) return act(() => { t.spent = spent(t); t.run = 0; }, 'השעון נעצר');
+    const o = S.tasks.find(x => x.run && x.who.includes(ui.user));
+    if (o) { ui.box = { id: t.id, type: 'timer', other: o.id }; ui.open.add(t.id); draw(); } else act(() => start(t), 'השעון רץ');
+  },
+  'timer-swap': t => act(() => start(t, true), 'השעון הקודם הושהה'), 'timer-both': t => act(() => start(t), 'שני השעונים רצים'),
+  pin: t => act(() => { t.pinned = !t.pinned; log(t, t.pinned ? 'הוקפצה' : 'ההקפצה בוטלה'); if (t.pinned) { const o = order(); o.splice(o.indexOf(t.id), 1); o.unshift(t.id); } }, t.pinned ? 'ההקפצה בוטלה' : 'המשימה הוקפצה לראש הרשימה'),
+  hide: t => act(() => { t.hidden = !t.hidden; log(t, t.hidden ? 'הוסתרה עד שרלוונטי' : 'הוחזרה ללוח'); }, t.hidden ? 'חזרה ללוח' : 'עברה ל"מוסתרות וממתינות"'),
+  archive: t => act(() => { t.archived = true; if (t.run) { t.spent = spent(t); t.run = 0; } log(t, 'הועברה לארכיון'); }, 'המשימה עברה לארכיון'),
+  restore: t => act(() => { t.archived = false; log(t, 'שוחזרה מהארכיון'); }, 'המשימה שוחזרה'),
+  check: (t, v) => act(() => { t.checks[v].d = !t.checks[v].d; log(t, `סעיף "${t.checks[v].t}": ${t.checks[v].d ? 'בוצע' : 'בוטל הסימון'}`); }),
+  who: (t, v) => act(() => edit(t, 'who', t.who.includes(v) ? t.who.filter(x => x !== v) : [...t.who, v])),
+  color: (t, v) => act(() => edit(t, 'color', v)),
+  deldep: (t, v) => act(() => edit(t, 'deps', t.deps.filter(x => x !== v)), 'התלות הוסרה'),
+  goto: (t, v) => { const k = T(v); ui.tab = k.archived ? 'archive' : onBoard(k) ? 'board' : 'hidden'; ui.open.add(v); render(); $(`[data-id="${v}"]`)?.scrollIntoView({ block: 'center' }); },
+  split: t => { ui.box = { id: t.id, type: 'split', items: [{ t: 'לתכנן את השינוי ולאשר אותו', est: 30, on: true }, { t: 'לבצע את העבודה', est: 120, on: true }, { t: 'לבדוק ולתעד', est: 45, on: true }] }; draw(); },
+  'split-ok': t => act(() => { ui.box.items.filter(x => x.on).forEach(x => S.tasks.push({ ...structuredClone(t), id: 't' + ++S.seq, code: 'RT-' + S.seq, title: x.t, desc: '', est: x.est, spent: 0, run: 0, status: 'TODO', parent: t.id, checks: [], msgs: [], files: [], unread: [], deps: [], pinned: false, by: ui.user, hist: [{ at: now(), by: ui.user, tx: 'נפתחה מפירוק של ' + t.code }] })); ui.box = null; }, 'תתי־המשימות נוספו'),
+  advise: t => { const c = Object.keys(U).filter(u => u !== 'm').map(u => [u, S.tasks.filter(x => x.who.includes(u) && x.status !== 'DONE' && !x.archived).length]).sort((a, b) => a[1] - b[1])[0]; ui.box = { id: t.id, type: 'advise', u: c[0], n: c[1] }; draw(); },
+  'advise-ok': t => act(() => { const r = edit(t, 'who', [ui.box.u]); ui.box = null; return r; }, 'המשימה שויכה'),
+  'box-x': () => { ui.box = null; draw(); },
+  'cf-theirs': t => act(() => { t.due = ui.conflict.val; t.hist.unshift({ at: now(), by: ui.conflict.by, tx: `תאריך יעד: ${greg(t.due)}` }); ui.conflict = null; }, 'התאריך עודכן'), 'cf-mine': () => { ui.conflict = null; draw(); },
+};
+const G = {
+  undo: () => { if (!undoSnap) return; const o = JSON.parse(undoSnap); S = o.S; ui.sort = o.sort; ui.box = null; undoSnap = null; toast('השינוי בוטל'); render(); },
+  tab: v => { ui.tab = v; draw(); }, view: v => { ui.view = v; draw(); }, tile: v => { ui.view = 'list'; ui.who = v || 'none'; draw(); },
+  unf: v => { ui[v] = ''; draw(); }, unfall: () => { ['q', 'who', 'status', 'prio', 'due', 'project'].forEach(k => (ui[k] = '')); draw(); },
+  marks: () => { ui.marks = !ui.marks; draw(); }, reset: () => { reset(); undoSnap = null; toast('הדמו אופס'); draw(); },
+  new: (v, el) => { newForm(el.dataset.pre ? JSON.parse(el.dataset.pre) : {}); render(); $('[data-k=ntitle]').focus(); }, 'new-x': () => { ui.form = null; draw(); },
+  nwho: v => { const w = ui.form.who; ui.form.who = !v ? [] : w.includes(v) ? w.filter(x => x !== v) : [...w, v]; draw(); },
+  ncolor: v => { ui.form.color = v; draw(); }, ndeldep: v => { ui.form.deps = ui.form.deps.filter(x => x !== v); draw(); },
+  naddck: () => { const f = ui.form; if (f.ck.trim()) f.checks.push(f.ck.trim()); f.ck = ''; draw(); }, ndelck: v => { ui.form.checks.splice(v, 1); draw(); },
+  auto: () => toast('באתר האמיתי הקישור יפתח את המסך המתאים'),
+  unread: () => { const t = S.tasks.find(x => x.unread.includes(ui.user) && visible(x)); A.goto(null, t.id); openRow(t); },
+  'sim-msg': () => { const t = sorted(S.tasks.filter(x => visible(x) && onBoard(x) && !ui.open.has(x.id) && x.status !== 'DONE'))[0]; if (!t) return toast('סגרו קודם משימה אחת'); const by = ui.user === 'r' ? 'y' : 'r'; t.msgs.push({ by, tx: 'עברתי על זה, יש לי הערה קטנה.', at: now() }); t.unread.push(ui.user); toast(`${U[by].name}: הודעה חדשה ב"${t.title}"`); draw(); },
+  'sim-cf': () => { const t = T([...ui.open].find(id => T(id) && canEdit(T(id)) && onBoard(T(id)))) || sorted(filtered()).find(canEdit); if (!t) return toast('אין כאן משימה לעריכה'); ui.open.add(t.id); ui.conflict = { id: t.id, by: 'r', val: day(6) }; render(); $(`[data-id="${t.id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
+  'sim-chat': () => { newForm({ title: 'להחליף את מספר הטלפון באתר', desc: 'המספר החדש בתוקף מיום ראשון.', source: '"אפשר להחליף את מספר הטלפון באתר? החדש בתוקף מיום ראשון"' }); render(); $('.newt').scrollIntoView({ block: 'center' }); },
+};
+const openRow = t => { t.unread = t.unread.filter(u => u !== ui.user); };
+let justDragged = false;
+document.addEventListener('click', e => {
+  if (justDragged) { e.preventDefault(); return; }
+  const more = $('details[data-det=more][open]');
+  if (more && !more.contains(e.target)) { ui.det.delete('more'); more.open = false; }
+  const el = e.target.closest('[data-a]'), id = e.target.closest('.row')?.dataset.id;
+  if (el) { if (el.disabled) return; const a = el.dataset.a; if (G[a]) G[a](el.dataset.v, el); else if (id) A[a](T(id), el.dataset.v); return; }
+  if (!e.target.closest('.head') || e.target.closest('select,input')) return;
+  if (ui.open.has(id)) ui.open.delete(id); else { ui.open.add(id); openRow(T(id)); }
+  draw();
+});
+document.addEventListener('input', e => {
+  const d = e.target.dataset;
+  if (d.d) ui.draft[d.d] = e.target.value;
+  if (d.n) ui.form[d.n] = d.n === 'prio' ? +e.target.value : e.target.value;
+  if (d.v1 === 'q') { ui.q = e.target.value; render(); }
+});
+document.addEventListener('change', e => {
+  const el = e.target, d = el.dataset;
+  if (el.tagName === 'SELECT') ptr = false; // בחירה מתפריט לא תמיד שולחת שחרור עכבר
+  if (d.split !== undefined) { ui.box.items[d.split].on = el.checked; return; }
+  if (d.v1 && d.v1 !== 'q') { ui[d.v1] = el.value; if (d.v1 === 'user') { ui.open.clear(); ui.form = ui.box = ui.conflict = null; } draw(); return; }
+  if (d.nf === 'dep') { if (el.value) ui.form.deps.push(el.value); return draw(); }
+  if (!d.f) return;
+  const t = T(el.closest('.row').dataset.id), f = d.f;
+  if (f === 'status') return act(() => setStatus(t, el.value), `הסטטוס: ${ST[el.value]}`);
+  if (f === 'file') { if (el.files[0]) act(() => { t.files.push(el.files[0].name); log(t, 'צורף קובץ'); }, 'הקובץ צורף (בדמו נשמר רק השם)'); return; }
+  if (f === 'adddep') return el.value && act(() => {
+    const loop = (x, seen = new Set()) => x === t.id || (!seen.has(x) && (seen.add(x), T(x).deps.some(y => loop(y, seen))));
+    return loop(el.value) ? 'אי אפשר: המשימה שבחרת כבר מחכה למשימה הזו' : edit(t, 'deps', [...t.deps, el.value]);
+  }, 'התלות נוספה');
+  if (f === 'title' && !el.value.trim()) { toast('כותרת לא יכולה להיות ריקה'); return draw(); }
+  act(() => edit(t, f, f === 'prio' ? +el.value : f === 'est' ? Math.max(0, Math.round(el.value * 60)) : el.value.trim()));
+});
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  const k = e.target.dataset.s;
+  if (k === 'new') return act(() => {
+    const { ck, ...f } = ui.form, x = seed()[2];
+    S.tasks.push({ ...x, ...f, title: f.title.trim(), id: 't' + ++S.seq, code: 'RT-' + S.seq, est: Math.round(f.est * 60), checks: [...f.checks, ck.trim()].filter(Boolean).map(c => ({ t: c, d: false })), status: f.deps.length ? 'TODO' : f.status, by: ui.user, doneAt: f.status === 'DONE' ? TODAY : '', hist: [{ at: now(), by: ui.user, tx: 'פתיחת המשימה' }] });
+    ui.form = null; ui.tab = 'board';
+    const n = S.tasks.at(-1);
+    if (waitsFor(n).length) return { msg: `המשימה נפתחה, ותופיע בלוח אחרי ${waitsFor(n).map(d => d.code).join(', ')}` };
+    if (later(n)) return { msg: `המשימה נפתחה, ותופיע בלוח ב־${greg(n.showFrom)}` };
+  }, 'המשימה נפתחה');
+  const t = T(e.target.closest('.row').dataset.id), key = (k === 'check' ? 'c' : 'm') + t.id, v = (ui.draft[key] || '').trim();
+  if (!v) return;
+  delete ui.draft[key];
+  if (k === 'check') act(() => { t.checks.push({ t: v, d: false }); log(t, `נוסף סעיף "${v}"`); }, 'הסעיף נוסף');
+  else act(() => { const to = ui.draft['to' + t.id] || ''; t.msgs.push({ by: ui.user, to, tx: v, at: now() }); [...t.who, to].forEach(u => u && u !== ui.user && t.unread.push(u)); }, 'ההודעה נשלחה');
+});
+document.addEventListener('toggle', e => { const k = e.target.dataset?.det; if (k) ui.det[e.target.open ? 'add' : 'delete'](k); }, true);
+
+// ---------- גרירה: לחיצה והזזה בעכבר, לחיצה ארוכה במסך מגע, Alt+חיצים במקלדת ----------
+let drag = null;
+const flip = (rows, fn) => {
+  const a = new Map(rows.map(r => [r, r.getBoundingClientRect().top])); fn();
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) for (const [r, y] of a) { const d = y - r.getBoundingClientRect().top; if (d && r !== drag.el) r.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 150, easing: 'ease-out' }); }
+};
+const begin = () => {
+  const r = drag.el.getBoundingClientRect(), g = drag.el.cloneNode(true);
+  g.classList.add('ghost'); g.classList.remove('open'); g.removeAttribute('data-id'); g.style.width = r.width + 'px'; g.style.top = '0'; g.style.left = r.left + 'px';
+  document.body.append(g);
+  Object.assign(drag, { on: true, ghost: g, off: Math.min(drag.sy - r.top, 40) });
+  drag.el.classList.add('drag'); document.body.classList.add('dragging'); move(drag.x, drag.y); loop();
+};
+const move = (x, y) => {
+  drag.x = x; drag.y = y;
+  if (!drag.on) return;
+  drag.ghost.style.transform = `translateY(${y - drag.off}px)`;
+  const lists = $$('.rows');
+  const gap = l => { const r = l.closest('.grp').getBoundingClientRect(); return y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0; };
+  const l = lists.reduce((a, b) => (gap(b) < gap(a) ? b : a));
+  const next = $$('.row', l).filter(r => r !== drag.el).find(r => { const h = $('.head', r).getBoundingClientRect(); return y < h.top + h.height / 2; }) || $('.empty', l);
+  if (next !== drag.el.nextElementSibling || l !== drag.el.parentElement) flip($$('.row'), () => l.insertBefore(drag.el, next));
+};
+const loop = () => { if (!drag?.on) return; const d = drag.y < 70 ? -12 : drag.y > innerHeight - 70 ? 12 : 0; if (d) { scrollBy(0, d); move(drag.x, drag.y); } requestAnimationFrame(loop); };
+const end = ok => {
+  if (!drag) return;
+  clearTimeout(drag.timer);
+  const { on, el, id, ghost, from } = drag;
+  drag = null;
+  if (!on) return;
+  ghost.remove(); document.body.classList.remove('dragging'); justDragged = true; setTimeout(() => (justDragged = false));
+  const same = el.parentElement === from.p && el.nextElementSibling === from.n;
+  if (!ok || same) { render(); return; }
+  const key = el.parentElement.dataset.g, sib = d => { let s = el[d]; while (s && !s.dataset.id) s = s[d]; return s?.dataset.id; };
+  drop(id, key, sib('previousElementSibling'), sib('nextElementSibling'), key !== from.p.dataset.g);
+};
+const drop = (id, key, prev, next, crossed) => act(() => {
+  const t = T(id), g = groups(sorted(filtered())).find(x => x.key === key);
+  if (crossed && g.set) { const err = g.set(t); if (err) return err; }
+  // גרירה בזמן מיון אחר: שומרים את הסדר שרואים עכשיו כבסיס לסדר הידני
+  if (ui.sort !== 'manual') { S.orders[ui.user] = sorted(S.tasks).map(x => x.id); ui.sort = 'manual'; }
+  const o = order(); o.splice(o.indexOf(id), 1);
+  o.splice(next ? o.indexOf(next) : prev ? o.indexOf(prev) + 1 : 0, 0, id);
+}, crossed ? 'הועברה' : 'הסדר נשמר');
+document.addEventListener('pointerdown', e => {
+  ptr = true;
+  const head = e.target.closest('.head');
+  if (!head || e.button || e.target.closest('button:not(.ttl),select,input')) return;
+  const el = head.parentElement;
+  drag = { el, id: el.dataset.id, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch', from: { p: el.parentElement, n: el.nextElementSibling } };
+  if (drag.touch) drag.timer = setTimeout(() => { if (drag) { begin(); navigator.vibrate?.(15); } }, 350);
+});
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  if (!drag.on) { const d = Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy); if (drag.touch) { if (d > 9) end(false); return; } if (d < 6) return; begin(); }
+  move(e.clientX, e.clientY);
+});
+document.addEventListener('touchmove', e => { if (drag?.on) e.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', e => { if (drag?.touch) e.preventDefault(); });
+const up = ok => () => { ptr = false; end(ok); if (pend) draw(); };
+document.addEventListener('pointerup', up(true)); document.addEventListener('pointercancel', up(false));
+document.addEventListener('dragstart', e => e.preventDefault());
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.dataset?.n === 'ck') { e.preventDefault(); return G.naddck(); }
+  if (e.key === 'Escape') { if (drag) end(false); else if (ui.form) { ui.form = null; draw(); } return; }
+  const el = e.target.closest?.('.ttl')?.closest('.row');
+  if (!el || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  e.preventDefault();
+  const rows = $$('.row', el.parentElement), i = rows.indexOf(el), j = i + (e.key === 'ArrowUp' ? -1 : 1);
+  if (!rows[j]) return;
+  const id = r => r?.dataset.id;
+  drop(id(el), el.parentElement.dataset.g, j < i ? id(rows[j - 1]) : id(rows[j]), j < i ? id(rows[j]) : id(rows[j + 1]), false);
+});
+setInterval(() => $$('[data-tick]').forEach(x => { const t = T(x.dataset.tick); if (t?.run) x.textContent = hms(spent(t)); }), 1000);
+
+$$('[data-i]').forEach(x => (x.outerHTML = ic(x.dataset.i)));
+reset(); render();
+</script>
+</body>
+</html>

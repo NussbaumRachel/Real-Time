@@ -128,6 +128,18 @@ function migrate(db: DB) {
     });
   }
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_seq ON tasks(seq)');
+  // מסך המשימות החדש. בלי ערכים התחלתיים: משימות קיימות נשארות בדיוק כפי שהיו.
+  if (!names.has('archived_at'))
+    db.tx(() => {
+      db.run('ALTER TABLE tasks ADD COLUMN color TEXT');
+      db.run('ALTER TABLE tasks ADD COLUMN show_from TEXT'); // לא מוצגת בלוח לפני התאריך הזה
+      db.run('ALTER TABLE tasks ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0'); // הוסתרה ידנית עד שתהיה רלוונטית
+      db.run('ALTER TABLE tasks ADD COLUMN done_at TEXT');
+      db.run('ALTER TABLE tasks ADD COLUMN source TEXT'); // הודעת הצ'אט שממנה נפתחה
+      db.run('ALTER TABLE tasks ADD COLUMN archived_at TEXT');
+      // הודעות שנכתבו לפני השדרוג נחשבות כנקראו, אחרת כל המשימות יסומנו "הודעה חדשה"
+      db.run('INSERT OR IGNORE INTO task_reads(task_id,employee_id,read_at) SELECT DISTINCT c.task_id, e.id, ? FROM task_comments c, employees e', [new Date().toISOString()]);
+    });
   // ספריית סרטונים: טבלאות media_* חדשות ועמודת הרשאות וידאו לעובדים
   migrateMedia(db, newId);
 }
@@ -149,6 +161,19 @@ CREATE TABLE IF NOT EXISTS tasks(${TASKS_COLUMNS});
 CREATE TABLE IF NOT EXISTS task_dependencies(
   task_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, PRIMARY KEY(task_id, depends_on_id));
 CREATE INDEX IF NOT EXISTS idx_task_deps_on ON task_dependencies(depends_on_id);
+-- אחראים נוספים על משימה, מעבר לאחראי הראשון שב-tasks.assignee_id
+CREATE TABLE IF NOT EXISTS task_assignees(
+  task_id TEXT NOT NULL, employee_id TEXT NOT NULL REFERENCES employees(id), position INTEGER NOT NULL, PRIMARY KEY(task_id, employee_id));
+CREATE INDEX IF NOT EXISTS idx_task_assignees_emp ON task_assignees(employee_id);
+-- סעיפים קטנים (צ'קליסט) בתוך משימה
+CREATE TABLE IF NOT EXISTS task_checks(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_task_checks ON task_checks(task_id);
+-- הסדר הידני (גרירה) האישי של כל עובד: רשימת מזהים ב-JSON. משימה שלא ברשימה מוצגת למעלה.
+CREATE TABLE IF NOT EXISTS task_orders(employee_id TEXT PRIMARY KEY REFERENCES employees(id), ids TEXT NOT NULL);
+-- עד מתי כל עובד קרא את השיחה של משימה
+CREATE TABLE IF NOT EXISTS task_reads(
+  task_id TEXT NOT NULL, employee_id TEXT NOT NULL REFERENCES employees(id), read_at TEXT NOT NULL, PRIMARY KEY(task_id, employee_id));
 CREATE TABLE IF NOT EXISTS task_time_entries(
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL, employee_id TEXT NOT NULL REFERENCES employees(id),
   start_at TEXT NOT NULL, end_at TEXT, auto_stop_at TEXT, auto_closed INTEGER NOT NULL DEFAULT 0);
