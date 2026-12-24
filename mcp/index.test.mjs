@@ -46,8 +46,8 @@ after(async () => {
   if (dir) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
-test('מציג רק את ששת הכלים שאושרו', async () => {
-  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), ['add_comment', 'create_task', 'get_task', 'list_projects', 'list_tasks', 'update_task']);
+test('מציג רק את תשעת הכלים שאושרו', async () => {
+  assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), ['add_comment', 'create_task', 'get_task', 'list_projects', 'list_running_timers', 'list_tasks', 'start_timer', 'stop_timer', 'update_task']);
 });
 test('יוצר, מוצא, מעדכן ומגיב', async () => {
   const t = await call('create_task', { title: 'בדיקת מסך הקיוסק', project: 'גמ"ח כלים', priority: 'high', dueDate: '2027-01-10' });
@@ -62,6 +62,28 @@ test('יוצר, מוצא, מעדכן ומגיב', async () => {
   await call('update_task', { code: t.code, status: 'DONE', doneNote: 'נבדק' });
   assert.equal((await call('list_tasks', { search: 'הקיוסק' })).total, 0);
   assert.equal((await call('list_tasks', { search: 'הקיוסק', status: 'DONE' })).total, 1);
+});
+test('שעוני משימות: הפעלה, שעונים במקביל, עצירה וסיום', async () => {
+  const [x, y] = [await call('create_task', { title: 'שעון ראשון' }), await call('create_task', { title: 'שעון שני' })];
+  const running = async () => (await call('list_running_timers')).map(r => r.code);
+  assert.equal((await call('get_task', { code: x.code })).timerRunning, false);
+  const s = await call('start_timer', { code: x.code.toLowerCase() });
+  assert.deepEqual([s.code, s.status, s.timerRunning, s.runningTimers], [x.code, 'DOING', true, 1]);
+  assert.match((await call('start_timer', { code: x.code })).error, /כבר רץ/);
+  // הפעלה של שעון נוסף לא עוצרת את הראשון
+  await call('start_timer', { code: y.code });
+  assert.deepEqual((await running()).sort(), [x.code, y.code].sort());
+  const g = await call('get_task', { code: x.code });
+  assert.deepEqual([g.timerRunning, g.trackedMinutes], [true, 0]);
+  assert.ok(g.timerRunningSince);
+  const e = await call('stop_timer', { code: x.code });
+  assert.deepEqual([e.status, e.timerRunning, e.runningTimers], ['DOING', false, 1]);
+  assert.match((await call('stop_timer', { code: x.code })).error, /לא רץ/);
+  // סימון כהושלמה עוצר את השעון
+  await call('update_task', { code: y.code, status: 'DONE' });
+  assert.deepEqual(await running(), []);
+  assert.match((await call('start_timer', { code: y.code })).error, /כבר הושלמה/);
+  assert.match((await call('start_timer', { code: 'RT-99999' })).error, /לא נמצאה/);
 });
 test('שגיאות ברורות, בלי לנחש', async () => {
   assert.match((await call('get_task', { code: 'RT-99999' })).error, /לא נמצאה/);
