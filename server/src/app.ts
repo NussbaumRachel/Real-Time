@@ -870,7 +870,7 @@ export function createApp(cfg: AppConfig) {
   });
   // ---------- צ'אט כללי (שיחות אישיות וקבוצות) ----------
   api.use('/chat', createChatRouter({
-    db, io: () => cfg.io, me, storeUpload, attachmentOut, uploadLimiter, rawFile,
+    db, io: () => cfg.io, me, audit, removeFile, storeUpload, attachmentOut, uploadLimiter, rawFile,
     messageLimiter: rateLimit({
       windowMs: 60_000, limit: 120, standardHeaders: true, legacyHeaders: false,
       keyGenerator: (_req, res) => (res as Response).locals.user.id,

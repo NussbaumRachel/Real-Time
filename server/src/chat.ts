@@ -15,7 +15,7 @@ export const MAX_GROUP_MEMBERS = 50;
 export const MAX_CHAT_BODY = 4000;
 const PAGE = 50;
 
-type Me = { id: string; name: string };
+type Me = { id: string; name: string; role: string };
 type AttachmentOut = { id: string; name: string; size: number; inline: boolean; createdAt: string };
 
 export interface ChatDeps {
@@ -24,6 +24,9 @@ export interface ChatDeps {
   me: (res: Response) => Me;
   storeUpload: (req: Request, res: Response, owner: { chatId: string }) => Row;
   attachmentOut: (a: Row) => AttachmentOut;
+  /** מוחק את הקובץ עצמו מהדיסק (הרשומה נמחקת בנפרד) */
+  removeFile: (id: string) => void;
+  audit: (actor: string, entity: string, entityId: string, action: string, before?: unknown, after?: unknown) => void;
   uploadLimiter: RequestHandler;
   messageLimiter: RequestHandler;
   rawFile: RequestHandler;
@@ -57,18 +60,20 @@ export function createChatRouter(d: ChatDeps) {
   const messageOut = (m: Row, files: AttachmentOut[] = []) => ({
     id: m.id as string, conversationId: m.conversation_id as string, authorId: m.author_id as string, authorName: m.author_name as string,
     kind: m.kind as 'TEXT' | 'SYSTEM', body: m.body as string, createdAt: m.created_at as string, attachments: files,
+    deletedFiles: (m.deleted_files ?? 0) as number,
   });
 
   /** סיכום שיחה לרשימת השיחות של עובד מסוים: שם תצוגה, משתתפים, הודעה אחרונה ומספר שלא נקראו */
   const conversationOut = (c: Row, userId: string) => {
     const members = membersOf(c.id);
     const other = c.kind === 'DM' ? members.find(m => m.id !== userId) : undefined;
-    const last = db.get(`${MSG_SELECT} WHERE m.conversation_id=? ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`, [c.id]);
+    const mine = db.get('SELECT last_read_at, cleared_at FROM chat_members WHERE conversation_id=? AND employee_id=?', [c.id, userId]);
+    const cleared = (mine?.cleared_at ?? '') as string;
+    const last = db.get(`${MSG_SELECT} WHERE m.conversation_id=? AND m.created_at>? ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`, [c.id, cleared]);
     const lastFiles = last ? (db.get('SELECT COUNT(*) n FROM attachments WHERE chat_message_id=?', [last.id])!.n as number) : 0;
-    const mine = db.get('SELECT last_read_at FROM chat_members WHERE conversation_id=? AND employee_id=?', [c.id, userId]);
     const unread = db.get(
-      `SELECT COUNT(*) n FROM chat_messages WHERE conversation_id=? AND author_id<>? AND kind='TEXT' AND created_at>?`,
-      [c.id, userId, mine?.last_read_at ?? ''],
+      `SELECT COUNT(*) n FROM chat_messages WHERE conversation_id=? AND author_id<>? AND kind='TEXT' AND created_at>? AND created_at>?`,
+      [c.id, userId, mine?.last_read_at ?? '', cleared],
     )!.n as number;
     return {
       id: c.id as string, kind: c.kind as 'DM' | 'GROUP',
@@ -77,7 +82,7 @@ export function createChatRouter(d: ChatDeps) {
       otherId: other?.id ?? null,
       createdBy: c.created_by as string, createdAt: c.created_at as string, lastMessageAt: (c.last_message_at ?? c.created_at) as string,
       members,
-      lastMessage: last ? { authorId: last.author_id, authorName: last.author_name, body: last.body, kind: last.kind, files: lastFiles, createdAt: last.created_at } : null,
+      lastMessage: last ? { authorId: last.author_id, authorName: last.author_name, body: last.body, kind: last.kind, files: lastFiles, deletedFiles: last.deleted_files, createdAt: last.created_at } : null,
       unread,
     };
   };
@@ -118,7 +123,7 @@ export function createChatRouter(d: ChatDeps) {
   // ---------- רשימת שיחות ----------
   r.get('/conversations', (_req, res) => {
     const u = me(res).id;
-    const rows = db.all(`SELECT c.* FROM chat_conversations c JOIN chat_members m ON m.conversation_id=c.id AND m.employee_id=?
+    const rows = db.all(`SELECT c.* FROM chat_conversations c JOIN chat_members m ON m.conversation_id=c.id AND m.employee_id=? AND m.hidden=0
                          ORDER BY COALESCE(c.last_message_at, c.created_at) DESC`, [u]);
     // שיחה אישית שנפתחה ועוד אין בה הודעות מוצגת רק למי שפתח אותה, כדי לא להציף את השני בשיחות ריקות
     res.json(rows.filter(c => c.kind !== 'DM' || c.last_message_at || c.created_by === u).map(c => conversationOut(c, u)));
@@ -128,7 +133,8 @@ export function createChatRouter(d: ChatDeps) {
     const u = me(res).id;
     const n = db.get(
       `SELECT COUNT(*) n FROM chat_messages x JOIN chat_members m ON m.conversation_id=x.conversation_id AND m.employee_id=?
-       WHERE x.author_id<>? AND x.kind='TEXT' AND x.created_at>COALESCE(m.last_read_at,'')`, [u, u])!.n;
+       WHERE x.author_id<>? AND x.kind='TEXT' AND x.created_at>COALESCE(m.last_read_at,'')
+         AND x.created_at>COALESCE(m.cleared_at,'')`, [u, u])!.n;
     res.json({ total: n });
   });
   r.get('/conversations/:id', (req, res) => res.json(conversationOut(myConversation(res, String(req.params.id)), me(res).id)));
@@ -150,7 +156,11 @@ export function createChatRouter(d: ChatDeps) {
       activeEmployees([b.userId]);
       const key = dmKey(u.id, b.userId);
       const existing = db.get('SELECT * FROM chat_conversations WHERE dm_key=?', [key]);
-      if (existing) return void res.json(conversationOut(existing, u.id));
+      if (existing) {
+        // שיחה שנמחקה אצלי ונפתחת שוב חוזרת לרשימה, ריקה מההודעות הישנות
+        db.run('UPDATE chat_members SET hidden=0 WHERE conversation_id=? AND employee_id=?', [existing.id, u.id]);
+        return void res.json(conversationOut(existing, u.id));
+      }
       const id = newId();
       db.tx(() => {
         db.run('INSERT INTO chat_conversations(id,kind,dm_key,created_by,created_at) VALUES(?,?,?,?,?)', [id, 'DM', key, u.id, now()]);
@@ -204,14 +214,45 @@ export function createChatRouter(d: ChatDeps) {
     res.status(204).end();
   });
 
+  /**
+   * מחיקת שיחה.
+   * קבוצה: מי שיצר אותה, או מנהל שחבר בה, מוחק אותה לצמיתות לכולם, עם ההודעות והקבצים. חבר אחר יכול רק לעזוב.
+   * שיחה אישית: נמחקת רק אצל המוחק. אצל הצד השני היא נשארת, והודעה חדשה מחזירה אותה לרשימה בלי ההודעות הישנות.
+   */
+  r.delete('/conversations/:id', (req, res) => {
+    const c = myConversation(res, String(req.params.id));
+    const u = me(res);
+    if (c.kind === 'DM') {
+      const at = c.last_message_at ?? now();
+      db.run('UPDATE chat_members SET cleared_at=?, last_read_at=?, hidden=1 WHERE conversation_id=? AND employee_id=?', [at, at, c.id, u.id]);
+      d.io()?.to(`user:${u.id}`).emit('chat:conversation', { id: c.id, deletedBy: u.id });
+      return void res.status(204).end();
+    }
+    if (c.created_by !== u.id && u.role !== 'MANAGER') throw new HttpError(403, 'רק מי שיצר את הקבוצה או מנהל יכול למחוק אותה. אפשר לעזוב את הקבוצה.');
+    const members = memberIds(c.id);
+    const files = db.all('SELECT id FROM attachments WHERE chat_id=?', [c.id]).map(f => f.id as string);
+    const messages = db.get('SELECT COUNT(*) n FROM chat_messages WHERE conversation_id=?', [c.id])!.n;
+    db.tx(() => {
+      db.run('DELETE FROM attachments WHERE chat_id=?', [c.id]);
+      db.run('DELETE FROM chat_messages WHERE conversation_id=?', [c.id]);
+      db.run('DELETE FROM chat_members WHERE conversation_id=?', [c.id]);
+      db.run('DELETE FROM chat_conversations WHERE id=?', [c.id]);
+      d.audit(u.id, 'chat', c.id, 'delete', { name: c.name, messages, files: files.length });
+    });
+    files.forEach(d.removeFile);
+    for (const uid of members) d.io()?.to(`user:${uid}`).emit('chat:conversation', { id: c.id, deletedBy: u.id, name: c.name });
+    res.status(204).end();
+  });
+
   // ---------- הודעות ----------
   /** הודעות בעמודים מהסוף: ‎?before=<createdAt> טוען הודעות ישנות יותר */
   r.get('/conversations/:id/messages', (req, res) => {
     const c = myConversation(res, String(req.params.id));
+    const cleared = db.get('SELECT cleared_at FROM chat_members WHERE conversation_id=? AND employee_id=?', [c.id, me(res).id])?.cleared_at ?? '';
     const before = typeof req.query.before === 'string' ? req.query.before : null;
     const rows = db.all(
-      `${MSG_SELECT} WHERE m.conversation_id=? ${before ? 'AND m.created_at<?' : ''} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
-      before ? [c.id, before, PAGE + 1] : [c.id, PAGE + 1],
+      `${MSG_SELECT} WHERE m.conversation_id=? AND m.created_at>? ${before ? 'AND m.created_at<?' : ''} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`,
+      before ? [c.id, cleared, before, PAGE + 1] : [c.id, cleared, PAGE + 1],
     );
     const hasMore = rows.length > PAGE;
     const page = rows.slice(0, PAGE).reverse();
@@ -225,6 +266,24 @@ export function createChatRouter(d: ChatDeps) {
     if (db.get('SELECT COUNT(*) n FROM attachments WHERE chat_id=? AND chat_message_id IS NULL AND uploaded_by=?', [c.id, me(res).id])!.n >= MAX_COMMENT_ATTACHMENTS)
       throw new HttpError(400, `אפשר לצרף עד ${MAX_COMMENT_ATTACHMENTS} קבצים להודעה.`);
     res.status(201).json(d.attachmentOut(d.storeUpload(req, res, { chatId: c.id })));
+  });
+
+  /** מחיקת קובץ שנשלח, לכל חברי השיחה: מי ששלח אותו או מנהל שחבר בשיחה. ההודעה נשארת, עם ציון שנמחק קובץ. */
+  r.delete('/conversations/:id/attachments/:fileId', (req, res) => {
+    const c = myConversation(res, String(req.params.id));
+    const u = me(res);
+    const a = db.get('SELECT * FROM attachments WHERE id=? AND chat_id=? AND chat_message_id IS NOT NULL', [String(req.params.fileId), c.id]);
+    if (!a) throw new HttpError(404, 'הקובץ לא נמצא.');
+    if (a.uploaded_by !== u.id && u.role !== 'MANAGER') throw new HttpError(403, 'רק מי ששלח את הקובץ או מנהל יכול למחוק אותו.');
+    db.tx(() => {
+      db.run('DELETE FROM attachments WHERE id=?', [a.id]);
+      db.run('UPDATE chat_messages SET deleted_files=deleted_files+1 WHERE id=?', [a.chat_message_id]);
+      d.audit(u.id, 'chat', c.id, 'detach', { name: a.name, size: a.size });
+    });
+    d.removeFile(a.id);
+    const out = messageOut(db.get(`${MSG_SELECT} WHERE m.id=?`, [a.chat_message_id])!, filesOf([a.chat_message_id]).get(a.chat_message_id));
+    for (const uid of memberIds(c.id)) d.io()?.to(`user:${uid}`).emit('chat:message-updated', out);
+    res.json(out);
   });
 
   r.post('/conversations/:id/messages', d.messageLimiter, (req, res) => {
@@ -245,6 +304,8 @@ export function createChatRouter(d: ChatDeps) {
       db.run('INSERT INTO chat_messages(id,conversation_id,author_id,kind,body,created_at) VALUES(?,?,?,?,?,?)', [id, c.id, u.id, 'TEXT', b.body, at]);
       for (const f of files) db.run('UPDATE attachments SET chat_message_id=? WHERE id=?', [id, f!.id]);
       db.run('UPDATE chat_conversations SET last_message_at=? WHERE id=?', [at, c.id]);
+      // הודעה חדשה מחזירה את השיחה לרשימה גם אצל מי שמחק אותה אצלו
+      db.run('UPDATE chat_members SET hidden=0 WHERE conversation_id=?', [c.id]);
       // מי ששולח הודעה כבר קרא את כל מה שלפניה
       db.run('UPDATE chat_members SET last_read_at=? WHERE conversation_id=? AND employee_id=?', [at, c.id, u.id]);
     });

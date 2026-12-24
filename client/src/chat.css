@@ -47,6 +47,13 @@ nav .badge{margin-inline-start:auto;background:var(--r)}
 .cm-images{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px}
 .cm-images img{display:block;max-width:260px;max-height:220px;border-radius:var(--rad);border:1px solid var(--b);object-fit:cover;background:var(--p2)}
 
+.cm-image{position:relative;display:block}
+.cm-image-del{all:unset;box-sizing:border-box;cursor:pointer;position:absolute;top:6px;inset-inline-end:6px;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:99px;background:rgba(255,255,255,.92);color:var(--r);box-shadow:0 1px 4px rgba(0,0,0,.25)}
+.cm-image-del .material-symbols-outlined{font-size:18px}
+.cm-image-del:focus-visible{outline:2px solid var(--r)}
+.cm-deleted{display:flex;align-items:center;gap:4px;margin:4px 0;font-style:italic}
+.cm-deleted .material-symbols-outlined{font-size:16px}
+
 .chat-compose{border-top:1px solid var(--b);padding:10px 12px;display:flex;flex-direction:column;gap:6px;background:var(--p)}
 .compose-row{display:flex;align-items:flex-end;gap:6px}
 .compose-row textarea{flex:1;resize:none;min-height:44px;max-height:160px;line-height:1.5;padding:10px 12px}

@@ -119,6 +119,13 @@ function migrate(db: DB) {
   if (!acols.has('chat_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_id TEXT');
   if (!acols.has('chat_message_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_message_id TEXT');
   db.run('CREATE INDEX IF NOT EXISTS idx_att_chat_msg ON attachments(chat_message_id)');
+  // מחיקת שיחה אישית "אצלי": cleared_at מסתיר הודעות עד אליו, hidden מסתיר את השיחה מהרשימה עד הודעה חדשה
+  const mcols = new Set(db.all('PRAGMA table_info(chat_members)').map(c => c.name));
+  if (!mcols.has('cleared_at')) db.run('ALTER TABLE chat_members ADD COLUMN cleared_at TEXT');
+  if (!mcols.has('hidden')) db.run('ALTER TABLE chat_members ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+  // כמה קבצים נמחקו מההודעה, כדי להציג "קובץ נמחק" במקומם
+  if (!db.all('PRAGMA table_info(chat_messages)').some(c => c.name === 'deleted_files'))
+    db.run('ALTER TABLE chat_messages ADD COLUMN deleted_files INTEGER NOT NULL DEFAULT 0');
   // מספר מזהה רץ וייחודי לכל משימה (מוצג כ-RT-12). משימות קיימות ממוספרות לפי סדר היצירה.
   if (!db.all('PRAGMA table_info(tasks)').some(c => c.name === 'seq')) {
     db.tx(() => {
