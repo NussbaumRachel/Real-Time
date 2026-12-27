@@ -63,6 +63,25 @@ test('יוצר, מוצא, מעדכן ומגיב', async () => {
   assert.equal((await call('list_tasks', { search: 'הקיוסק' })).total, 0);
   assert.equal((await call('list_tasks', { search: 'הקיוסק', status: 'DONE' })).total, 1);
 });
+test('מדווח על הודעות שלא נקראו, בלי לסמן אותן כנקראו', async () => {
+  const t = await call('create_task', { title: 'משימה עם שאלה' });
+  assert.equal((await call('list_tasks', { unreadOnly: true })).total, 0);
+  // הודעה מעובד אחר: מנהל המערכת הוא בעל המפתח, ולכן העובד כותב דרך כניסה משלו
+  const emp = { name: 'משה כהן', email: 'moshe@test.com', password: 'test-only-password' };
+  await web('/employees', { ...emp, role: 'EMPLOYEE' });
+  const session = (await web('/auth/login', { email: emp.email, password: emp.password })).headers.get('set-cookie').split(';')[0];
+  const id = (await (await web('/tasks')).json()).find(x => x.code === t.code).id;
+  await web(`/tasks/${id}`, { assigneeIds: [(await (await web('/colleagues')).json()).find(x => x.name === emp.name).id] }, 'PATCH');
+  const admin = cookie;
+  cookie = session;
+  await web(`/tasks/${id}/comments`, { body: 'יש לי שאלה' });
+  cookie = admin;
+  for (let i = 0; i < 2; i++) {
+    const r = await call('list_tasks', { unreadOnly: true });
+    assert.deepEqual(r.tasks.map(x => [x.code, x.unreadMessages]), [[t.code, 1]]);
+    await call('get_task', { code: t.code });
+  }
+});
 test('שגיאות ברורות, בלי לנחש', async () => {
   assert.match((await call('get_task', { code: 'RT-99999' })).error, /לא נמצאה/);
   assert.match((await call('get_task', { code: 'שטויות' })).error, /לא נמצאה/);

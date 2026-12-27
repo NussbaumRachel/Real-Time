@@ -55,7 +55,7 @@
 .tk-title{all:unset;font-weight:600;font-size:15px;line-height:1.35;cursor:pointer;overflow-wrap:anywhere}.tk-title:focus-visible{outline:2px solid var(--a);outline-offset:3px;border-radius:3px}
 .tk-i.tk-pin{color:var(--r);font-size:17px;font-variation-settings:"FILL" 1;margin-inline-end:4px}
 .tk-meta{font-size:12.5px;color:var(--m);display:flex;gap:2px 12px;flex-wrap:wrap;align-items:center}.tk-meta .tk-i{font-size:15px}
-.tk-meta .b{display:inline-flex;gap:3px;align-items:center}.tk-meta .new{color:var(--a2-d);background:var(--a2-c);border-radius:6px;padding:0 6px;font-weight:600}
+.tk-meta .b{display:inline-flex;gap:3px;align-items:center}.tk-meta .new{color:#fff;background:var(--r);border-radius:6px;padding:0 6px;font-weight:600}
 .tk-meta .wt{color:var(--o-d);background:var(--o-c);border-radius:6px;padding:0 6px}
 .tk-av{display:flex}.tk-av>span{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:11.5px;font-weight:700;border:2px solid var(--p);margin-inline-start:-7px;background:var(--p3);color:var(--a-d)}.tk-av>span:first-child{margin-inline-start:0}
 .tk-take{font-size:12.5px;font-weight:600;color:var(--a-d);background:var(--a-c);border:1px solid var(--a);border-radius:7px;cursor:pointer;padding:2px 6px;white-space:nowrap}.tk-take:hover:not(:disabled){background:var(--a);color:#fff}.tk-take:disabled{opacity:.5;cursor:default}

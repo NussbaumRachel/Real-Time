@@ -153,11 +153,14 @@ describe('מסך המשימות החדש', () => {
     const { ids, m, a, b, mkTask, list } = await setup();
     const t = await mkTask(m, { title: 'א', assigneeIds: [ids.a] });
     const unread = async (who: request.Agent) => (await list(who)).find(x => x.id === t.id)?.unread;
+    const total = async (who: request.Agent) => (await who.get('/api/task-unread').expect(200)).body.total;
     await a.post(`/api/tasks/${t.id}/comments`).send({ body: 'שלום' }).expect(201);
     expect(await unread(m)).toBe(1);
     expect(await unread(a)).toBe(0);
+    expect([await total(m), await total(a), await total(b)]).toEqual([1, 0, 0]);
     await m.post(`/api/tasks/${t.id}/read`).send({}).expect(200);
     expect(await unread(m)).toBe(0);
+    expect(await total(m)).toBe(0);
     await b.post(`/api/tasks/${t.id}/read`).send({}).expect(404);
     expect((await list(m))[0].commentCount).toBe(1);
   });

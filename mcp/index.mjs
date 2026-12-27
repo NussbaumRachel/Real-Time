@@ -58,7 +58,7 @@ const PRIORITY = { low: 1, normal: 2, high: 3, urgent: 4 };
 const priorityName = n => Object.keys(PRIORITY).find(k => PRIORITY[k] === n);
 const brief = t => ({
   code: t.code, title: t.title, status: t.status, priority: priorityName(t.priority), project: t.projectName, assignee: t.assignees.map(a => a.name).join(', ') || null,
-  dueDate: t.dueDate, ...(t.hidden && { hidden: true }), ...(t.showFrom && { showFrom: t.showFrom }), ...(t.overdue && { overdue: true }), ...(t.waitingFor && { waitingFor: t.waitingFor.map(d => d.code) }),
+  dueDate: t.dueDate, ...(t.unread > 0 && { unreadMessages: t.unread }), ...(t.hidden && { hidden: true }), ...(t.showFrom && { showFrom: t.showFrom }), ...(t.overdue && { overdue: true }), ...(t.waitingFor && { waitingFor: t.waitingFor.map(d => d.code) }),
 });
 const full = t => ({
   ...brief(t), description: t.description, doneNote: t.doneNote, estimateMinutes: t.estimateMin, createdBy: t.createdByName, createdAt: t.createdAt,
@@ -91,12 +91,13 @@ const toBody = async a => ({
   estimateMin: a.estimateMinutes, projectId: a.project && await projectId(a.project),
 });
 
-tool('list_tasks', 'List the tasks the user can see. Done tasks are hidden unless status is DONE.', {
+tool('list_tasks', 'List the tasks the user can see. Done tasks are hidden unless status is DONE or unreadOnly is true. unreadMessages counts chat messages the user has not read yet; reading them here does not mark them as read.', {
   status: status.optional(), project: z.string().optional().describe('Project name'), search: z.string().optional().describe('Text in the title or description'),
+  unreadOnly: z.boolean().optional().describe('true: only tasks with unread chat messages'),
 }, true, async a => {
   const pid = a.project && await projectId(a.project);
   const q = a.search?.toLowerCase();
-  const hits = (await api('/tasks')).filter(t => (a.status ? t.status === a.status : t.status !== 'DONE') && (!pid || t.projectId === pid) &&
+  const hits = (await api('/tasks')).filter(t => (a.status ? t.status === a.status : a.unreadOnly || t.status !== 'DONE') && (!a.unreadOnly || t.unread > 0) && (!pid || t.projectId === pid) &&
     (!q || `${t.title} ${t.description ?? ''}`.toLowerCase().includes(q)));
   return { total: hits.length, tasks: hits.slice(0, 100).map(brief) };
 });

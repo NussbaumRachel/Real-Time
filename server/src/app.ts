@@ -630,13 +630,20 @@ export function createApp(cfg: AppConfig) {
   api.get('/tasks', (req, res) => {
     // משימות בארכיון נשלחות רק כשמבקשים (all=1): מסכים אחרים ומחבר Claude לא צריכים אותן
     const q = z.object({ assigneeId: z.string().optional(), all: z.literal('1').optional() }).parse(req.query);
-    const live = q.all ? '1=1' : 't.archived_at IS NULL';
     const u = me(res);
-    const rows =
-      u.role === 'MANAGER'
-        ? db.all(`${TASK_SELECT} WHERE ${live} ${q.assigneeId ? `AND ${MINE}` : ''} ${ORDER}`, q.assigneeId ? [q.assigneeId, q.assigneeId] : [])
-        : db.all(`${TASK_SELECT} WHERE ${live} AND (${MINE} OR t.created_by_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE')) ${ORDER}`, [u.id, u.id, u.id]).filter(t => canSeeTask(t, u));
-    res.json(withTime(rows, u.id));
+    res.json(withTime(listedTasks(u, !!q.all, q.assigneeId), u.id));
+  });
+  /** המשימות שמופיעות ברשימה של המשתמש */
+  const listedTasks = (u: User, all: boolean, assigneeId?: string) => {
+    const live = all ? '1=1' : 't.archived_at IS NULL';
+    return u.role === 'MANAGER'
+      ? db.all(`${TASK_SELECT} WHERE ${live} ${assigneeId ? `AND ${MINE}` : ''} ${ORDER}`, assigneeId ? [assigneeId, assigneeId] : [])
+      : db.all(`${TASK_SELECT} WHERE ${live} AND (${MINE} OR t.created_by_id=? OR (t.assignee_id IS NULL AND t.status<>'DONE')) ${ORDER}`, [u.id, u.id, u.id]).filter(t => canSeeTask(t, u));
+  };
+  /** בכמה משימות מחכות לי הודעות שלא נקראו, למונה בתפריט */
+  api.get('/task-unread', (_req, res) => {
+    const u = me(res);
+    res.json({ total: [...extrasOf(listedTasks(u, false), u.id).values()].filter(x => x.unread > 0).length });
   });
   /** הסדר הידני (גרירה) האישי של המשתמש המחובר. ids ריק (null) = עוד לא גרר, ומוצג סדר ברירת המחדל. */
   const readOrder = (employeeId: string): string[] | null => {
@@ -711,6 +718,7 @@ export function createApp(cfg: AppConfig) {
   api.post('/tasks/:id/read', (req, res) => {
     const t = visibleTask(String(req.params.id), res);
     db.run('INSERT INTO task_reads(task_id,employee_id,read_at) VALUES(?,?,?) ON CONFLICT(task_id,employee_id) DO UPDATE SET read_at=excluded.read_at', [t.id, me(res).id, new Date().toISOString()]);
+    cfg.io?.to(`user:${me(res).id}`).emit('task:read', { id: t.id }); // לעדכון המונה גם בלשוניות אחרות
     res.json({ ok: true });
   });
 

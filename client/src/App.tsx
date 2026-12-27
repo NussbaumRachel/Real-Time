@@ -204,8 +204,18 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   // הודעה חדשה במשימה (שאלה ישירה מטופלת למעלה, כדי לא להתריע פעמיים)
   useSocketEvent('task:comment', useCallback((c: TaskComment & { taskTitle?: string }) => {
     if (c.toId === me.id) return;
-    showDesktopNotification(`הודעה חדשה מ${c.authorName}${c.taskTitle ? ` במשימה "${c.taskTitle}"` : ''}`, { body: c.body, tag: `comment:${c.id}`, onClick: () => openTarget({ tab: 'tasks', taskId: c.taskId }) });
-  }, [me.id, openTarget]));
+    const title = `הודעה חדשה מ${c.authorName}${c.taskTitle ? ` במשימה "${c.taskTitle}"` : ''}`;
+    const open = () => openTarget({ tab: 'tasks', taskId: c.taskId });
+    showDesktopNotification(title, { body: c.body, tag: `comment:${c.id}`, onClick: open });
+    // הודעה בתוך האתר, אלא אם המשימה כבר פתוחה על המסך
+    if (!document.querySelector(`[data-task="${CSS.escape(c.taskId)}"].open`)) notify(`💬 ${title}${c.body ? `: ${c.body.slice(0, 80)}` : ''}`, false, { label: 'פתיחה', run: open });
+  }, [me.id, notify, openTarget]));
+  // מונה בתפריט: בכמה משימות מחכות הודעות שלא נקראו
+  const [taskUnread, setTaskUnread] = useState(0);
+  const loadTaskUnread = useCallback(() => { api<{ total: number }>('/task-unread').then(r => setTaskUnread(r.total)).catch(() => {}); }, []);
+  useEffect(loadTaskUnread, [loadTaskUnread]);
+  useSocketEvent('task:changed', loadTaskUnread); // נשלח גם אחרי כל הודעה חדשה
+  useSocketEvent('task:read', loadTaskUnread);
   // משימה חדשה ששויכה אליי
   useSocketEvent('task:assigned', useCallback((t: any) => { alertUser('משימה חדשה בשבילך', { body: t.title, tag: `task:${t.id}`, target: { tab: 'tasks', taskId: t.id } }); bump(); }, [alertUser, bump]));
 
@@ -260,6 +270,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
             <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined} title={t.label}>
               <span className="material-symbols-outlined" aria-hidden>{t.icon}</span><span className="l">{t.label}</span>
               {t.id === 'chat' && chatUnread > 0 && <span className="badge" aria-label={`${chatUnread} הודעות שלא נקראו`}>{chatUnread > 99 ? '99+' : chatUnread}</span>}
+              {t.id === 'tasks' && taskUnread > 0 && <span className="badge" aria-label={`${taskUnread} משימות עם הודעות שלא נקראו`}>{taskUnread > 99 ? '99+' : taskUnread}</span>}
             </button>
           ))}
         </nav>
