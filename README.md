@@ -21,7 +21,7 @@ cd client && npm install && npm run dev
 cd client && npm run build      # יוצר client/dist
 cd ../server && NODE_ENV=production npm start   # השרת מגיש גם את הלקוח, על פורט 3000
 ```
-משתני סביבה: `PORT`, `DATA_DIR` (ברירת מחדל server/data), `JWT_SECRET`.
+משתני סביבה: `PORT`, `DATA_DIR` (ברירת מחדל server/data), `JWT_SECRET`, `CLIENT_BASE_URL` (הכתובת שהלקוחות פותחים, למשל `https://rt.example.com`; בלעדיה סוכן האפיון לא שולח קישורים בייצור).
 בייצור יש להריץ מאחורי HTTPS (העוגייה מסומנת `secure`).
 
 ## חיבור Claude למשימות

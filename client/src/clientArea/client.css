@@ -1,0 +1,75 @@
+/* אזור הלקוח. נטען גם במסך המפתח, ולכן כל כלל מתחיל במחלקה עם ca- ואין עיצוב לאלמנטים חשופים. */
+.ca-root,.ca-field{--ca-p:#fff;--ca-p2:#edf5ef;--ca-p3:#e3eee6;--ca-b:#cfe0d5;--ca-line:#6b7d72;--ca-t:#18221c;--ca-m:#45574c;--ca-a:#1b6b49;--ca-a-d:#0e422b;--ca-a-c:#e3f3eb;--ca-o-c:#ffeedb;--ca-o-d:#5f410c;--ca-r-c:#fde8e8;--ca-r-d:#8b1e1e;--ca-rad:8px;color:var(--ca-t);font-size:16px;line-height:1.55;font-family:Heebo,"Segoe UI",Arial,sans-serif;text-align:start}
+.ca-root,.ca-root *,.ca-field,.ca-field *{box-sizing:border-box}
+.ca-root :where(h1,h2,p,ul){margin:0;padding:0}
+.ca-root [hidden]{display:none!important}
+.ca-root :focus-visible,.ca-field :focus-visible{outline:2px solid var(--ca-a);outline-offset:2px}
+.ca-root [tabindex="-1"]:focus{outline:none}
+.ca-body{margin:0;background:#f6faf7}
+.ca-page{display:block;flex:none;width:100%;max-width:680px;margin:0 auto;padding:24px 16px 80px;min-width:0}
+
+.ca-root .ca-h1{font-size:24px;line-height:1.3;font-weight:700;letter-spacing:0;margin:0}
+.ca-root .ca-step{font-size:16px;line-height:1.55;font-weight:700;margin:0;overflow-wrap:anywhere}
+.ca-root .ca-big{font-size:20px;font-weight:600;line-height:1.45;margin:0}
+.ca-muted{color:var(--ca-m)}.ca-small{font-size:14px}.ca-plain{font-weight:400}.ca-ok{color:var(--ca-a-d);font-weight:600}
+.ca-block{display:block}.ca-wrap{overflow-wrap:anywhere}.ca-lines{white-space:pre-wrap}
+.ca-root .ca-gap-s{margin-top:8px}.ca-root .ca-gap-m{margin-top:12px}.ca-root .ca-gap-l{margin-top:18px}
+.ca-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.ca-end{margin-inline-start:auto}.ca-grow{flex:1;min-width:0}
+.ca-top{flex-wrap:nowrap;align-items:start}
+
+.ca-card{background:var(--ca-p);border:1px solid var(--ca-b);border-radius:12px;box-shadow:0 2px 10px rgba(27,107,73,.06);padding:18px 20px;margin-top:16px}
+.ca-center{text-align:center}.ca-card.ca-center{padding:36px 20px}
+.ca-sign{max-width:460px;margin-inline:auto}
+.ca-info,.ca-warn{border-radius:var(--ca-rad);padding:12px 14px;overflow-wrap:anywhere}
+.ca-root .ca-info,.ca-root .ca-warn{margin-top:12px}
+.ca-info{background:var(--ca-a-c);color:var(--ca-a-d)}.ca-warn{background:var(--ca-o-c);color:var(--ca-o-d)}
+.ca-root .ca-fresh{margin:0 0 12px}
+.ca-miss{color:var(--ca-r-d);font-weight:600}
+.ca-root p.ca-miss{margin-top:10px}
+
+.ca-btn{display:inline-block;background:var(--ca-a);color:#fff;border:1px solid transparent;border-radius:var(--ca-rad);padding:8px 18px;min-height:44px;font:inherit;font-weight:600;cursor:pointer}
+.ca-btn:hover{background:var(--ca-a-d)}
+.ca-btn.ca-ghost{background:var(--ca-p);color:var(--ca-t);border-color:var(--ca-b)}.ca-btn.ca-ghost:hover{background:var(--ca-p2)}
+.ca-btn.ca-text{background:none;color:var(--ca-a);padding:8px 10px}.ca-btn.ca-text:hover{background:var(--ca-a-c)}
+.ca-btn.ca-del{color:var(--ca-r-d)}.ca-btn.ca-del:hover{background:var(--ca-r-c)}
+.ca-btn.ca-x{min-height:36px;min-width:36px;padding:0 6px}
+.ca-btn:disabled,.ca-btn.ca-ghost:disabled{background:var(--ca-p3);color:var(--ca-m);cursor:not-allowed}
+.ca-btn.ca-text:disabled{background:none;color:var(--ca-m)}
+
+.ca-tabs{display:flex;gap:4px;border-bottom:1px solid var(--ca-b);margin-top:22px;overflow-x:auto}
+.ca-tab{background:none;border:0;border-bottom:3px solid transparent;padding:10px 14px;min-height:46px;font:inherit;cursor:pointer;white-space:nowrap;color:var(--ca-m)}
+.ca-tab[aria-selected=true]{border-color:var(--ca-a);color:var(--ca-a-d);font-weight:700}
+.ca-root .ca-tab:focus-visible{outline-offset:-3px}
+
+.ca-progress{height:8px;background:var(--ca-p3);border-radius:99px;overflow:hidden;margin-top:8px}
+.ca-progress i{display:block;height:100%;background:var(--ca-a);transition:width .2s ease-out}
+.ca-q{padding:20px 0;border-top:1px solid var(--ca-b)}.ca-progress+.ca-q{border-top:0}
+.ca-q.ca-sum{padding:14px 0}
+.ca-nav{border-top:1px solid var(--ca-b);padding-top:16px;margin-top:6px}
+.ca-warn+.ca-nav{margin-top:16px}
+
+.ca-field .ca-input,.ca-root .ca-input{display:block;width:100%;border:1px solid var(--ca-line);border-radius:var(--ca-rad);padding:10px 12px;min-height:46px;background:var(--ca-p);color:var(--ca-t);margin-top:8px;font:inherit;font-weight:400;font-size:16px}
+.ca-field .ca-input:disabled,.ca-root .ca-input:disabled{background:var(--ca-p2)}
+.ca-field .ca-textarea,.ca-root .ca-textarea{resize:vertical;min-height:84px;field-sizing:content}
+.ca-field .ca-short{width:220px;max-width:100%}
+.ca-root .ca-code{width:180px;font-size:24px;letter-spacing:6px;text-align:center}
+.ca-label{display:block;font-weight:600;font-size:14px}
+.ca-field .ca-tick,.ca-root .ca-tick{width:20px;height:20px;min-height:0;margin:0;padding:0;accent-color:var(--ca-a);flex:none}
+
+.ca-opts{display:grid;gap:8px;margin-top:10px}.ca-yesno{grid-template-columns:1fr 1fr;max-width:320px}
+.ca-opt{display:flex;flex-direction:row;gap:10px;align-items:center;border:1px solid var(--ca-b);border-radius:var(--ca-rad);padding:8px 14px;min-height:48px;font-weight:400;font-size:16px;cursor:pointer;background:var(--ca-p);color:var(--ca-t);overflow-wrap:anywhere;min-width:0}
+.ca-opt:hover{background:var(--ca-p2)}.ca-opt:has(.ca-tick:checked){border-color:var(--ca-a);background:var(--ca-a-c)}
+.ca-opt:has(.ca-tick:disabled){cursor:default}
+.ca-other,.ca-check{display:flex;flex-direction:row;gap:10px;align-items:center;font-weight:400;font-size:16px;color:var(--ca-t);cursor:pointer}
+.ca-check{gap:8px;min-height:44px}
+.ca-field .ca-other-input{flex:1;margin:0;padding:6px 10px;min-width:0;min-height:36px}
+
+.ca-files{list-style:none;display:flex;flex-wrap:wrap;gap:8px}
+.ca-q .ca-files{margin-top:8px}
+.ca-file{display:inline-flex;gap:6px;align-items:center;background:var(--ca-p2);border-radius:var(--ca-rad);padding:4px 10px;min-height:36px;max-width:100%;font-size:14px;overflow-wrap:anywhere}
+.ca-file a{color:var(--ca-a-d)}
+.ca-pill{display:inline-block;margin-top:8px;font-size:13px;font-weight:600;border-radius:99px;padding:2px 10px;background:var(--ca-p3);color:var(--ca-m)}
+.ca-pill-ok{background:var(--ca-a-c);color:var(--ca-a-d)}
+
+@media(max-width:600px){.ca-page{padding-top:16px}.ca-root .ca-h1{font-size:21px}.ca-card{padding:16px 14px}.ca-tab{padding-inline:10px}}
+@media(prefers-reduced-motion:reduce){.ca-progress i{transition:none}}

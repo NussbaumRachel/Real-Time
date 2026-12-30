@@ -7,6 +7,9 @@ import { ProjectFiles } from './Files';
 import type { Me } from '../App';
 import ProjectVideos from './media/ProjectVideos';
 import ProjectIdeas from './ProjectIdeas';
+import ProjectSpecAgent from './spec/ProjectSpecAgent';
+import SpecAgentCard from './spec/SpecAgentCard';
+import { openSpecPage, useSpecRoute } from './spec/route';
 
 /** פרויקטים ואפיון: ה-AI מפרק משימות לפי האפיון ששמור כאן. רק מנהל עורך; כל הצוות יכול לקרוא. */
 const SPEC_MAX = 100_000;
@@ -100,6 +103,14 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
   const [busy, setBusy] = useState(false);
   // תחזית נטענת רק לפרויקט שנפתח
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
+  // סוכן האפיון נפתח כדף מלא במקום רשימת הפרויקטים
+  const { projectId: specId, close: closeSpec } = useSpecRoute();
+  const { data: attention, reload: reloadAttention } = useLoad<{ projectId: string; text: string }[]>(() => api('/spec-agent/attention'), []);
+  useSocketEvent('project:spec', reloadAttention);
+  const backFromSpec = () => {
+    closeSpec();
+    requestAnimationFrame(() => document.getElementById(`proj-${specId}`)?.scrollIntoView({ block: 'center' }));
+  };
   // טקסט שנקרא מקובץ, כשכבר יש אפיון: מחכה להחלטה אם להחליף או להוסיף בסוף
   const [imported, setImported] = useState<{ name: string; text: string } | null>(null);
   const [reading, setReading] = useState(false);
@@ -144,6 +155,12 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
   };
 
   if (error) return <p className="err-msg" role="alert">{error}</p>;
+  if (specId) {
+    if (!projects) return <p className="muted" role="status">טוען…</p>;
+    const p = projects.find(x => x.id === specId);
+    if (p) return <ProjectSpecAgent key={p.id} projectId={p.id} projectName={p.name} me={me} onBack={backFromSpec} />;
+    return <><p className="err-msg" role="alert">הפרויקט לא נמצא, או שאין לך גישה אליו.</p><button className="btn sm gh" onClick={closeSpec}>חזרה לפרויקטים</button></>;
+  }
   return (
     <>
       <h1>פרויקטים</h1>
@@ -205,7 +222,7 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
 
       {projects?.length === 0 && !editing && <p className="muted mt">עדיין אין פרויקטים.{isM ? '' : ' מנהל יכול להוסיף.'}</p>}
       {projects?.map(p => (
-        <details key={p.id} className={'card proj' + (p.active ? '' : ' inactive')} onToggle={e => {
+        <details key={p.id} id={`proj-${p.id}`} open={openIds.has(p.id)} className={'card proj' + (p.active ? '' : ' inactive')} onToggle={e => {
           const open = (e.currentTarget as HTMLDetailsElement).open;
           setOpenIds(s => { const n = new Set(s); if (open) n.add(p.id); else n.delete(p.id); return n; });
         }}>
@@ -214,6 +231,9 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
               <b className="proj-name">{p.name}</b>
               {!p.active && <span className="pill pm">לא פעיל</span>}
               <span className={'pill ' + (HEALTH_PILL[p.progress.health] ?? 'pm')}>{HEALTH[p.progress.health]}</span>
+              {attention?.filter(a => a.projectId === p.id).map(a => (
+                <button key={a.text} type="button" className="pill po sa-attention" title="פתיחת סוכן האפיון" onClick={e => { e.preventDefault(); openSpecPage(p.id); }}>🧭 {a.text}</button>
+              ))}
               <span className="material-symbols-outlined proj-chev" aria-hidden="true">expand_more</span>
             </div>
             <div className="proj-meta">
@@ -261,6 +281,8 @@ export default function Projects({ me, stamp }: { me: Me; stamp: number }) {
             </section>
 
             {openIds.has(p.id) && <ProjectIdeas project={p} me={me} />}
+
+            {openIds.has(p.id) && <SpecAgentCard projectId={p.id} onOpen={() => openSpecPage(p.id)} />}
 
             <section className="proj-sec">
               <h4>📄 אפיון <span className="muted">· {p.spec.trim() ? `${p.spec.length.toLocaleString('he-IL')} תווים` : 'אין אפיון'}</span></h4>
