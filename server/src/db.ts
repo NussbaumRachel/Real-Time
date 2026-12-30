@@ -2,6 +2,7 @@ import initSqlJs, { Database } from 'sql.js';
 import fs from 'fs';
 import path from 'path';
 import { migrateMedia } from './media/schema';
+import { SPEC_SCHEMA } from './spec/schema';
 
 export type Row = Record<string, any>;
 
@@ -199,7 +200,7 @@ CREATE TABLE IF NOT EXISTS project_ideas(
   priority INTEGER NOT NULL DEFAULT 2, source TEXT NOT NULL DEFAULT 'MANUAL', created_by_id TEXT NOT NULL REFERENCES employees(id),
   created_at TEXT NOT NULL, task_id TEXT);
 CREATE INDEX IF NOT EXISTS idx_ideas_project ON project_ideas(project_id);
--- קבצים מצורפים: לפרויקט (project_id), או להודעה בשיחה על משימה (task_id + comment_id; עד ששולחים את ההודעה comment_id ריק).
+${SPEC_SCHEMA}-- קבצים מצורפים: לפרויקט (project_id), או להודעה בשיחה על משימה (task_id + comment_id; עד ששולחים את ההודעה comment_id ריק).
 -- התוכן נשמר בדיסק בשם ה-id של הרשומה, כדי שקובץ המסד לא יתנפח.
 CREATE TABLE IF NOT EXISTS attachments(
   id TEXT PRIMARY KEY, project_id TEXT, task_id TEXT, comment_id TEXT, name TEXT NOT NULL, size INTEGER NOT NULL,

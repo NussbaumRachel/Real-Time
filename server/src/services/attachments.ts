@@ -1,6 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import type { Request } from 'express';
+import { HttpError } from '../errors';
 
 /** גודל מקסימלי לקובץ מצורף */
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -27,8 +29,18 @@ export const isInline = (name: string) => extOf(name) in INLINE_TYPES;
 /** שם קובץ בטוח לשמירה במסד: בלי נתיבים ובלי תווי בקרה, באורך סביר */
 export function cleanFileName(raw: string): string {
   const base = raw.replace(/\\/g, '/').split('/').pop() ?? '';
-  const name = base.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200);
-  return name || 'file';
+  const name = base.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (name.length <= 200) return name || 'file';
+  const ext = /\.[a-z0-9]{1,10}$/i.exec(name)?.[0] ?? ''; // שם ארוך מתקצר, והסיומת נשארת
+  return name.slice(0, 200 - ext.length) + ext;
+}
+
+/** הקובץ שנשלח כגוף הבקשה (express.raw), עם השם מהכותרת X-File-Name (מקודד ב-encodeURIComponent) */
+export function uploadedFile(req: Request): { name: string; data: Buffer } {
+  if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(400, 'לא נשלח קובץ, או שהקובץ ריק.');
+  let name: string;
+  try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? '')); } catch { name = ''; }
+  return { name: cleanFileName(name), data: req.body };
 }
 
 /** תיקיית שמירת הקבצים. בלי תיקייה מוגדרת (בדיקות) נוצרת תיקייה זמנית. */

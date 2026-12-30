@@ -3,7 +3,6 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import cron from 'node-cron';
-import jwt from 'jsonwebtoken';
 import { Server } from 'socket.io';
 import { DB } from './db';
 import { AppConfig, createApp } from './app';
@@ -15,6 +14,9 @@ import { createClaudeSplitter } from './services/aiSplit';
 import { createClaudeStatusUpdater } from './services/aiStatus';
 import { createClaudeAssigneeSuggester } from './services/aiAssign';
 import { createClaudeIdeaSuggester } from './services/aiIdeas';
+import { createClaudeSpecAgent } from './services/aiSpec';
+import { recoverSpecRuns } from './spec';
+import { socketEmployee } from './socketAuth';
 import { mediaConfigFromEnv } from './media/config';
 import { createMediaRuntime } from './media/runtime';
 
@@ -40,11 +42,18 @@ async function main() {
   const statusUpdater = process.env.ANTHROPIC_API_KEY ? createClaudeStatusUpdater() : null;
   const assigner = process.env.ANTHROPIC_API_KEY ? createClaudeAssigneeSuggester() : null;
   const ideaSuggester = process.env.ANTHROPIC_API_KEY ? createClaudeIdeaSuggester() : null;
+  const specAgent = process.env.ANTHROPIC_API_KEY ? createClaudeSpecAgent() : null;
+  recoverSpecRuns(db);
   // ספריית סרטונים: קבצים בדיסק תחת MEDIA_ROOT (ברירת מחדל DATA_DIR/media), מטא־נתונים במסד
   const mediaCfg = mediaConfigFromEnv(dataDir);
   const cfgRef: { io?: Server } = {};
   const media = createMediaRuntime(db, mediaCfg, { io: () => cfgRef.io });
-  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, ideaSuggester, uploadDir: path.join(dataDir, 'uploads'), statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  const port = Number(process.env.PORT ?? 3000);
+  // הכתובת שבקישורים האישיים ללקוחות. בשרת אמיתי חובה להגדיר אותה.
+  const clientBaseUrl = process.env.CLIENT_BASE_URL || (production ? null : `http://localhost:${port}`);
+  if (!clientBaseUrl) console.log('CLIENT_BASE_URL לא הוגדר: אי אפשר לשלוח ללקוחות קישורים לסוכן האפיון.');
+  // mailer: עוד אין שירות מייל. המיילים ללקוחות נשמרים במערכת ולא נשלחים.
+  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, ideaSuggester, specAgent, clientBaseUrl, mailer: null, uploadDir: path.join(dataDir, 'uploads'), statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
   const app = createApp(cfg);
   const server = http.createServer(app);
@@ -57,16 +66,12 @@ async function main() {
   cron.schedule('17 * * * *', () => { try { app.mediaMaintenance?.(); } catch (e) { console.error('media maintenance failed', e); } });
 
   io.use((socket, next) => {
-    try {
-      const token = /(?:^|;\s*)token=([^;]+)/.exec(socket.handshake.headers.cookie ?? '')?.[1];
-      const p = jwt.verify(decodeURIComponent(token ?? ''), jwtSecret) as { sub: string };
-      const e = db.get('SELECT id,role,active FROM employees WHERE id=?', [p.sub]);
-      if (!e || !e.active) throw new Error('inactive');
-      socket.join(`user:${e.id}`);
-      socket.join('all'); // עדכונים לכל הצוות, למשל משימה פתוחה שנוספה או נלקחה
-      if (e.role === 'MANAGER') socket.join('team');
-      next();
-    } catch { next(new Error('unauthorized')); }
+    const e = socketEmployee(db, jwtSecret, socket.handshake.headers.cookie);
+    if (!e) return next(new Error('unauthorized'));
+    socket.join(`user:${e.id}`);
+    socket.join('all'); // עדכונים לכל הצוות, למשל משימה פתוחה שנוספה או נלקחה
+    if (e.role === 'MANAGER') socket.join('team');
+    next();
   });
 
   // סגירת משמרות שנשכחו פתוחות: בדיקה כל 5 דקות
@@ -87,7 +92,6 @@ async function main() {
       io.to(`user:${e.employee_id}`).emit('task-timer:stopped', { taskId: e.task_id, message: 'שעון משימה שנשכח פתוח נסגר אוטומטית.' });
   });
 
-  const port = Number(process.env.PORT ?? 3000);
   server.listen(port, () => console.log(`השרת פועל על http://localhost:${port}`));
   const shutdown = () => { db.flush(); process.exit(0); };
   process.on('SIGINT', shutdown);

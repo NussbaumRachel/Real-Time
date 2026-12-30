@@ -19,6 +19,7 @@ import ClaudeConnect from './views/ClaudeConnect';
 import Library from './views/media/Library';
 import Chat from './views/Chat';
 import { isViewingChat, type ChatMessage } from './chatState';
+import { openSpecPage } from './views/spec/route';
 import SharePage from './views/media/SharePage';
 import AnalogClock from './views/AnalogClock';
 import { Modal } from './views/TaskTimers';
@@ -143,7 +144,7 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const isManager = me.role === 'MANAGER';
   const canVideos = !!me.videoPerms?.includes('videos:view');
   const tabs = TABS.filter(t => (t.all || isManager) && (t.id !== 'videos' || canVideos));
-  const [tab, setTab] = useState<string>(() => (canVideos && location.hash.startsWith('#/videos') ? 'videos' : 'clock'));
+  const [tab, setTab] = useState<string>(() => (canVideos && location.hash.startsWith('#/videos') ? 'videos' : location.hash.startsWith('#/projects/') ? 'projects' : 'clock'));
   const tabRef = useRef(tab); // הלשונית הנוכחית, לקריאה מתוך מאזיני socket בלי להירשם מחדש
   tabRef.current = tab;
   // פתיחת סרטון מכל מקום במערכת (למשל מתוך פרויקט) עוברת ללשונית הספרייה
@@ -253,6 +254,13 @@ function Shell({ me, onLogout }: { me: Me; onLogout: () => void }) {
     document.title = chatUnread ? `(${chatUnread}) ${base}` : base;
     return () => { document.title = base; };
   }, [chatUnread]);
+
+  // הלקוח הגיש תשובות או שלח בקשה בסוכן האפיון
+  useSocketEvent('spec:notice', useCallback((p: { projectId: string; message: string }) => {
+    const open = () => { setTab('projects'); openSpecPage(p.projectId); };
+    notify(`🧭 ${p.message}`, false, { label: 'פתיחה', run: open });
+    showDesktopNotification(p.message, { tag: `spec:${p.projectId}`, renotify: true, onClick: open });
+  }, [notify]));
 
   useSocketEvent('video:mention', useCallback((p: any) => { notify(`🎬 ${p.authorName} הזכיר/ה אותך בסרטון "${p.videoTitle}"`); }, [notify]));
   useSocketEvent('shift:autoclosed', useCallback((p: any) => { alertUser(p.message, { err: true, tag: 'shift:autoclosed', target: { tab: 'requests' } }); bump(); }, [alertUser, bump]));

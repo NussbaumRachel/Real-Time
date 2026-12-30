@@ -17,8 +17,10 @@ import { createMediaRouter, videoPermsForMe } from './media/routes';
 import { createShareRouter } from './media/share';
 import { createChatRouter, isChatMember } from './chat';
 import { createIdeasRouter } from './ideas';
+import { createSpecAgent, Mailer, SpecRateLimits } from './spec';
 import { createAccessTokensRouter, findToken, tokenMayAccess } from './accessTokens';
 import type { IdeaSuggester } from './services/aiIdeas';
+import type { SpecAgent } from './services/aiSpec';
 import { applyAction, ClockAction, ClockError, openShift, shiftTotals, stateOf } from './services/clock';
 import { computePay } from './services/payroll';
 import { getSettings, saveSettings, Settings } from './services/settings';
@@ -26,7 +28,7 @@ import { dayInfo } from './services/calendar';
 import { Splitter, SplitError } from './services/aiSplit';
 import { StatusUpdater, StatusError } from './services/aiStatus';
 import { AssigneeSuggester, Candidate } from './services/aiAssign';
-import { cleanFileName, isInline, MAX_ATTACHMENT_BYTES, MAX_COMMENT_ATTACHMENTS, MAX_PROJECT_ATTACHMENTS, mimeFor, resolveUploadDir } from './services/attachments';
+import { isInline, MAX_ATTACHMENT_BYTES, MAX_COMMENT_ATTACHMENTS, MAX_PROJECT_ATTACHMENTS, mimeFor, resolveUploadDir, uploadedFile } from './services/attachments';
 import { taskTimeReport, TaskTimeRow } from './services/taskReport';
 import { calibrate, doneTasks, historyFor } from './services/taskHistory';
 import { DEFAULT_BUFFER_PCT, projectForecast } from './services/projectForecast';
@@ -50,6 +52,14 @@ export interface AppConfig {
   assigner?: AssigneeSuggester | null;
   /** הצעת רעיונות לעתיד הפרויקט בעזרת AI (גם היא דורשת ANTHROPIC_API_KEY) */
   ideaSuggester?: IdeaSuggester | null;
+  /** סוכן האפיון: מרעיון לאפיון מאושר, עם הלקוח (גם הוא דורש ANTHROPIC_API_KEY) */
+  specAgent?: SpecAgent | null;
+  /** שליחת מיילים ללקוחות. בלי שירות מייל הם נשמרים במערכת בלבד. */
+  mailer?: Mailer | null;
+  /** הכתובת הציבורית של המערכת, לקישורים האישיים של הלקוחות */
+  clientBaseUrl?: string | null;
+  /** מגבלות הקצב של סוכן האפיון ואזור הלקוח, לשינוי בבדיקות */
+  specRateLimits?: SpecRateLimits;
   /** ספריית סרטונים. בלי runtime המודול לא נטען (למשל בבדיקות הישנות). */
   media?: MediaRuntime;
 }
@@ -159,6 +169,14 @@ export function createApp(cfg: AppConfig) {
     res.clearCookie('token');
     res.json({ ok: true });
   });
+
+  // סוכן האפיון. אזור הלקוח מותקן לפני האימות של העובדים: יש לו עוגייה משלו, והוא לא ממשיך לשום נתיב אחר.
+  const uploadDir = resolveUploadDir(cfg.uploadDir);
+  const specAgent = createSpecAgent({
+    db, io: () => cfg.io, audit, uploadDir, jwtSecret: cfg.jwtSecret, production: !!cfg.production, clientBaseUrl: cfg.clientBaseUrl === undefined ? 'http://localhost:3000' : cfg.clientBaseUrl,
+    agent: () => cfg.specAgent, mailer: () => cfg.mailer, limits: cfg.specRateLimits ?? {},
+  });
+  api.use('/client', specAgent.clientRouter);
 
   api.use(auth);
 
@@ -788,7 +806,6 @@ export function createApp(cfg: AppConfig) {
 
   // ---------- קבצים מצורפים ----------
   // הקובץ נשלח כגוף הבקשה (בלי multipart), והשם בכותרת X-File-Name מקודד ב-encodeURIComponent.
-  const uploadDir = resolveUploadDir(cfg.uploadDir);
   const filePath = (id: string) => path.join(uploadDir, id);
   const uploadLimiter = rateLimit({
     windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
@@ -798,14 +815,11 @@ export function createApp(cfg: AppConfig) {
   const rawFile = express.raw({ type: () => true, limit: MAX_ATTACHMENT_BYTES });
   /** שומר את הקובץ שבגוף הבקשה בדיסק וברשומה חדשה */
   const storeUpload = (req: Request, res: Response, owner: { projectId?: string; taskId?: string; chatId?: string }) => {
-    if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(400, 'לא נשלח קובץ, או שהקובץ ריק.');
-    let name: string;
-    try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? '')); } catch { name = ''; }
-    name = cleanFileName(name);
+    const { name, data } = uploadedFile(req);
     const id = newId();
-    fs.writeFileSync(filePath(id), req.body);
+    fs.writeFileSync(filePath(id), data);
     db.run('INSERT INTO attachments(id,project_id,task_id,chat_id,name,size,uploaded_by,created_at) VALUES(?,?,?,?,?,?,?,?)', [
-      id, owner.projectId ?? null, owner.taskId ?? null, owner.chatId ?? null, name, req.body.length, me(res).id, new Date().toISOString(),
+      id, owner.projectId ?? null, owner.taskId ?? null, owner.chatId ?? null, name, data.length, me(res).id, new Date().toISOString(),
     ]);
     return db.get('SELECT * FROM attachments WHERE id=?', [id])!;
   };
@@ -1246,18 +1260,21 @@ export function createApp(cfg: AppConfig) {
     keyGenerator: (_req, res) => (res as Response).locals.user.id,
     message: { error: 'יותר מדי בקשות פירוק. נסו שוב בעוד דקה.' },
   });
+  const aiLimiter = (limit: number) => rateLimit({
+    windowMs: 60_000, limit, standardHeaders: true, legacyHeaders: false,
+    keyGenerator: (_req, res) => (res as Response).locals.user.id,
+    message: { error: 'יותר מדי בקשות ל-AI. נסו שוב בעוד דקה.' },
+  });
   // ---------- רעיונות לעתיד בכרטיס הפרויקט ----------
   api.use(createIdeasRouter({
     db, io: () => cfg.io, me, visibleProject, audit, createTask, suggester: () => cfg.ideaSuggester,
     // משימה ממתינה מוסתרת מהעובדים, ולכן לא נשלחת ל-AI בשמם: ההצעה עלולה לחשוף אותה
     taskTitles: (projectId, u) => db.all('SELECT * FROM tasks WHERE project_id=? ORDER BY created_at DESC LIMIT 80', [projectId])
       .filter(t => !t.archived_at && (canSeeTask(t, u) || !blockersOf(t))).map(t => ({ title: t.title as string, done: t.status === 'DONE' })),
-    aiLimiter: rateLimit({
-      windowMs: 60_000, limit: 10, standardHeaders: true, legacyHeaders: false,
-      keyGenerator: (_req, res) => (res as Response).locals.user.id,
-      message: { error: 'יותר מדי בקשות ל-AI. נסו שוב בעוד דקה.' },
-    }),
+    aiLimiter: aiLimiter(10),
   }));
+  // ---------- סוכן האפיון בכרטיס הפרויקט ----------
+  api.use(specAgent.developerRouter({ me, visibleProject, aiLimiter: aiLimiter(cfg.specRateLimits?.ai ?? 10), uploadLimiter, rawFile }));
 
   api.post('/tasks/:id/split/suggest', splitLimiter, async (req, res) => {
     const t = splittableTask(String(req.params.id), res);
@@ -1677,6 +1694,13 @@ export function createApp(cfg: AppConfig) {
     'SELECT 1 x FROM media_prompts WHERE created_by_id=?',
     'SELECT 1 x FROM media_prompt_versions WHERE author_id=?',
     'SELECT 1 x FROM media_share_links WHERE created_by_id=? OR revoked_by_id=?',
+    // סוכן האפיון
+    'SELECT 1 x FROM project_specs WHERE created_by_id=? OR approved_by_id=?',
+    'SELECT 1 x FROM spec_questions WHERE answered_by=?',
+    'SELECT 1 x FROM spec_versions WHERE created_by_id=?',
+    'SELECT 1 x FROM spec_requests WHERE decided_by_id=?',
+    'SELECT 1 x FROM spec_messages WHERE author_id=?',
+    'SELECT 1 x FROM spec_files WHERE employee_id=?',
   ];
   api.delete('/employees/:id', manager, (req, res) => {
     const e = db.get('SELECT * FROM employees WHERE id=?', [req.params.id]);
@@ -1730,6 +1754,12 @@ export function createApp(cfg: AppConfig) {
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'הנתיב לא נמצא.')));
 
   if (cfg.clientDir) {
+    // אזור הלקוח הוא דף נפרד. הקישור האישי נמצא אחרי #, ולא אמור לצאת לשום אתר אחר.
+    app.get('/client', (_req, res, next) => {
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.sendFile('client.html', { root: cfg.clientDir }, err => { if (err && !res.headersSent) next(new HttpError(404, 'הדף לא נמצא.')); });
+    });
     app.use(express.static(cfg.clientDir));
     app.use((req, res, next) =>
       req.method === 'GET' && !req.path.startsWith('/api') ? res.sendFile('index.html', { root: cfg.clientDir }) : next(),
@@ -1737,17 +1767,20 @@ export function createApp(cfg: AppConfig) {
   }
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    if ((err as { type?: string })?.type === 'entity.too.large') return void res.status(413).json({ error: `הקובץ גדול מדי (עד ${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB).` });
+    // שגיאות של קריאת גוף הבקשה (express.json / express.raw). לכל נתיב העלאה יש גבול משלו, והוא מגיע עם השגיאה.
+    const body = err as { type?: string; limit?: number } | null;
+    const MB = 1024 * 1024;
+    if (body?.type === 'entity.too.large')
+      return void res.status(413).json({ error: (body.limit ?? 0) >= MB ? `הקובץ גדול מדי (עד ${Math.floor(body.limit! / MB)}MB).` : 'הבקשה גדולה מהמותר.' });
+    if (body?.type === 'entity.parse.failed') return void res.status(400).json({ error: 'הבקשה לא תקינה.' });
     if (err instanceof ZodError) return void res.status(400).json({ error: err.issues[0]?.message ?? 'קלט לא תקין', issues: err.issues });
     if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message, ...(err.extra ?? {}) });
     if (err instanceof ClockError || err instanceof TimerError || err instanceof SplitError) return void res.status(err.status).json({ error: err.message });
-    // גוף בקשה גדול מהמותר (express.json / express.raw)
-    if ((err as { type?: string })?.type === 'entity.too.large') return void res.status(413).json({ error: 'הקובץ או הבקשה גדולים מהמותר.' });
     console.error('שגיאה לא צפויה:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'אירעה שגיאה בשרת.' });
   });
 
   /** מחכה שכל עדכוני הסטטוס שרצים ברקע יסתיימו (לבדיקות ולכיבוי מסודר) */
   const statusIdle = async () => { while (statusRuns.size) await Promise.allSettled([...statusRuns]); };
-  return Object.assign(app, { statusIdle, mediaMaintenance: media?.maintenance });
+  return Object.assign(app, { statusIdle, specIdle: specAgent.idle, mediaMaintenance: media?.maintenance });
 }
