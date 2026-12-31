@@ -19,6 +19,7 @@ import { recoverSpecRuns } from './spec';
 import { socketEmployee } from './socketAuth';
 import { mediaConfigFromEnv } from './media/config';
 import { createMediaRuntime } from './media/runtime';
+import { createTlsServer, tlsFromEnv } from './tls';
 
 async function main() {
   const dataDir = process.env.DATA_DIR ?? path.join(import.meta.dirname, '..', 'data');
@@ -35,6 +36,7 @@ async function main() {
   if (created) console.log(`נוצר משתמש מנהל ראשון.\n  אימייל: ${created.email}\n  סיסמה: ${created.password}\n  (הסיסמה מוצגת פעם אחת בלבד, שמור אותה)`);
 
   const production = process.env.NODE_ENV === 'production';
+  const tls = tlsFromEnv(process.env);
   const clientDir = path.join(import.meta.dirname, '..', '..', 'client', 'dist');
   // פירוק משימות בעזרת AI פעיל רק כשהוגדר מפתח API
   const splitter = process.env.ANTHROPIC_API_KEY ? createClaudeSplitter() : null;
@@ -50,14 +52,14 @@ async function main() {
   const media = createMediaRuntime(db, mediaCfg, { io: () => cfgRef.io });
   const port = Number(process.env.PORT ?? 3000);
   // הכתובת שבקישורים האישיים ללקוחות. בשרת אמיתי חובה להגדיר אותה.
-  const clientBaseUrl = process.env.CLIENT_BASE_URL || (production ? null : `http://localhost:${port}`);
+  const clientBaseUrl = process.env.CLIENT_BASE_URL || (production ? null : `${tls ? 'https' : 'http'}://localhost:${port}`);
   if (!clientBaseUrl) console.log('CLIENT_BASE_URL לא הוגדר: אי אפשר לשלוח ללקוחות קישורים לסוכן האפיון.');
   // mailer: עוד אין שירות מייל. המיילים ללקוחות נשמרים במערכת ולא נשלחים.
-  const cfg: AppConfig = { db, jwtSecret, production, splitter, assigner, ideaSuggester, specAgent, clientBaseUrl, mailer: null, uploadDir: path.join(dataDir, 'uploads'), statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
+  const cfg: AppConfig = { db, jwtSecret, production, secureCookies: production || !!tls, splitter, assigner, ideaSuggester, specAgent, clientBaseUrl, mailer: null, uploadDir: path.join(dataDir, 'uploads'), statusUpdater, media, clientDir: fs.existsSync(clientDir) ? clientDir : undefined };
   // חשוב: ה-app נרשם לפני Socket.IO, כך ש-Socket.IO מטפל בנתיב /socket.io ומעביר את שאר הבקשות ל-Express
   const app = createApp(cfg);
-  const server = http.createServer(app);
-  const io = new Server(server, { cors: production ? undefined : { origin: true, credentials: true } });
+  const server = tls ? createTlsServer(app, tls) : http.createServer(app);
+  const io = new Server(server, { cors: production || tls ? undefined : { origin: true, credentials: true } });
   cfg.io = io;
   cfgRef.io = io;
   media.jobs.recover();
@@ -92,7 +94,7 @@ async function main() {
       io.to(`user:${e.employee_id}`).emit('task-timer:stopped', { taskId: e.task_id, message: 'שעון משימה שנשכח פתוח נסגר אוטומטית.' });
   });
 
-  server.listen(port, () => console.log(`השרת פועל על http://localhost:${port}`));
+  server.listen(port, () => console.log(`השרת פועל על ${tls ? 'https' : 'http'}://localhost:${port}`));
   const shutdown = () => { db.flush(); process.exit(0); };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

@@ -22,7 +22,9 @@ cd client && npm run build      # יוצר client/dist
 cd ../server && NODE_ENV=production npm start   # השרת מגיש גם את הלקוח, על פורט 3000
 ```
 משתני סביבה: `PORT`, `DATA_DIR` (ברירת מחדל server/data), `JWT_SECRET`, `CLIENT_BASE_URL` (הכתובת שהלקוחות פותחים, למשל `https://rt.example.com`; בלעדיה סוכן האפיון לא שולח קישורים בייצור).
-בייצור יש להריץ מאחורי HTTPS (העוגייה מסומנת `secure`).
+בייצור יש להריץ ב-HTTPS (העוגייה מסומנת `secure`), באחת משתי דרכים:
+- **ישירות:** `TLS_CERT_FILE` ו-`TLS_KEY_FILE` (קובצי PEM). השרת מוצפן על `PORT`, ופנייה ב-`http` לאותו פורט מופנית ל-`https`. החלפת תעודה דורשת הפעלה מחדש.
+- **מאחורי proxy** שמטפל ב-HTTPS, עם `NODE_ENV=production`.
 
 ## חיבור Claude למשימות
 ראו [mcp/README.md](mcp/README.md).

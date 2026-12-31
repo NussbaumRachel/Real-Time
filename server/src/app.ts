@@ -40,6 +40,8 @@ export interface AppConfig {
   jwtSecret: string;
   io?: IOServer;
   production?: boolean;
+  /** עוגיות שנשלחות רק ב-HTTPS. ברירת המחדל: כמו production. */
+  secureCookies?: boolean;
   loginRateLimit?: number;
   clientDir?: string;
   /** תיקיית הקבצים המצורפים (בדיסק, ליד המסד). בלי תיקייה נוצרת תיקייה זמנית, למשל בבדיקות. */
@@ -90,6 +92,7 @@ export function publicEmployee(e: Row) {
 
 export function createApp(cfg: AppConfig) {
   const { db } = cfg;
+  const secureCookies = cfg.secureCookies ?? !!cfg.production;
   const app = express();
   app.disable('x-powered-by');
   // מאחורי הפרוקסי של Render (ושירותים דומים) כדי ש-req.ip ו-rate-limit יזהו כל משתמש בנפרד
@@ -159,12 +162,12 @@ export function createApp(cfg: AppConfig) {
       const e = db.get('SELECT * FROM employees WHERE email=?', [b.email.toLowerCase()]);
       if (!e || !e.active || !bcrypt.compareSync(b.password, e.password_hash)) throw new HttpError(401, 'אימייל או סיסמה שגויים.');
       const token = jwt.sign({ sub: e.id }, cfg.jwtSecret, { expiresIn: '12h' });
-      res.cookie('token', token, { httpOnly: true, sameSite: 'lax', secure: !!cfg.production, maxAge: 12 * 3600_000 });
+      res.cookie('token', token, { httpOnly: true, sameSite: 'lax', secure: secureCookies, maxAge: 12 * 3600_000 });
       res.json(publicEmployee(e));
     },
   );
   // דף שיתוף ללקוח חיצוני: ציבורי, לפני האימות. כבוי כל עוד MEDIA_SHARING_ENABLED לא הופעל.
-  if (cfg.media) api.use('/share', createShareRouter(cfg.media, cfg.jwtSecret, !!cfg.production));
+  if (cfg.media) api.use('/share', createShareRouter(cfg.media, cfg.jwtSecret, secureCookies));
   api.post('/auth/logout', (_req, res) => {
     res.clearCookie('token');
     res.json({ ok: true });
@@ -173,7 +176,7 @@ export function createApp(cfg: AppConfig) {
   // סוכן האפיון. אזור הלקוח מותקן לפני האימות של העובדים: יש לו עוגייה משלו, והוא לא ממשיך לשום נתיב אחר.
   const uploadDir = resolveUploadDir(cfg.uploadDir);
   const specAgent = createSpecAgent({
-    db, io: () => cfg.io, audit, uploadDir, jwtSecret: cfg.jwtSecret, production: !!cfg.production, clientBaseUrl: cfg.clientBaseUrl === undefined ? 'http://localhost:3000' : cfg.clientBaseUrl,
+    db, io: () => cfg.io, audit, uploadDir, jwtSecret: cfg.jwtSecret, production: secureCookies, clientBaseUrl: cfg.clientBaseUrl === undefined ? 'http://localhost:3000' : cfg.clientBaseUrl,
     agent: () => cfg.specAgent, mailer: () => cfg.mailer, limits: cfg.specRateLimits ?? {},
   });
   api.use('/client', specAgent.clientRouter);

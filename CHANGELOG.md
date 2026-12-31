@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased] — feature/https
+
+### Added
+- **HTTPS מובנה**: עם `TLS_CERT_FILE` ו-`TLS_KEY_FILE` השרת מוצפן על אותו פורט. דפים שנפתחים ב-`http` מופנים ל-`https`, ופניות API לא מוצפנות נדחות (426).
+- עם HTTPS כל עוגיות ההתחברות מסומנות `Secure`, ו-Socket.IO מקבל חיבורים מאותו מקור בלבד.
+
 ## [Unreleased] — tasks screen redesign
 
 ### Added
