@@ -52,6 +52,12 @@ export default function QuestionCard({ q, first, last, justOpened }: { q: Questi
         </ul>
       )}
       {q.submitted && <SubmittedAnswer q={q} base={base} />}
+      {q.skipNote !== null && (
+        <div className="sa-note sa-row">
+          <span><b>הסוכן דילג על השאלה:</b> {q.skipNote}</span>
+          {!locked && <button type="button" className="btn sm gh" disabled={isBusy(key)} onClick={() => act(key, () => call(`/questions/${q.id}/unskip`))}>לשאול בכל זאת</button>}
+        </div>
+      )}
       {inRequests && (
         <div className="sa-note sa-row">
           <span>השאלה שייכת לבקשה של הלקוח, ועונים עליה שם.</span>
@@ -66,6 +72,7 @@ export default function QuestionCard({ q, first, last, justOpened }: { q: Questi
         <span className="sa-pill">{TYPE_NAME[q.type]}</span>
         {q.required && <span className="sa-pill rq">חובה</span>}
         {q.sent && !q.submitted && <span className="sa-pill">{q.answered ? 'הלקוח התחיל לענות, עוד לא הגיש' : 'נשלחה, ממתינה לתשובה'}</span>}
+        {q.followUp && <span className="sa-pill new">שאלת המשך של הסוכן</span>}
         {q.isNew && <span className="sa-pill new">חדשה מהסוכן</span>}
         <span className="sa-row sa-end sa-tight">
           <button type="button" className="sa-tbtn" onClick={() => askAgent(q)}>💬 לשאול את הסוכן</button>

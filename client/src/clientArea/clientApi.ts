@@ -37,6 +37,7 @@ export const getProject = () => call<ClientProject>('/project');
 export const saveAnswer = (id: string, a: Answer, signal: AbortSignal, keepalive: boolean) =>
   call<ClientQuestion>(`/answers/${encodeURIComponent(id)}`, { ...json('PUT', a), signal, keepalive });
 export const submitAnswers = (questions: { id: string; stamp: string }[]) => call<ClientProject>('/submit', json('POST', { questions }));
+export const continueTopic = (topic: string) => call<ClientProject>('/topics/continue', json('POST', { topic }), 10_000);
 export const sendRequest = (text: string) => call<ClientProject>('/requests', json('POST', { text }));
 export const removeFile = (id: string) => call<ClientQuestion>(`/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const uploadAnswerFile = (questionId: string, file: File) => call<ClientQuestion>(`/answers/${encodeURIComponent(questionId)}/files`, {

@@ -10,8 +10,14 @@ export interface Question {
   id: string; topic: string; text: string; hint: string; audience: Audience; required: boolean;
   type: QuestionType; options: string[]; allowOther: boolean; isNew: boolean; requestId: string | null;
   sent: boolean; answered: boolean; submitted: boolean; integrated: boolean;
+  /** שאלת המשך שהסוכן שלח ישירות ללקוח */
+  followUp: boolean;
+  /** הסוכן דילג על השאלה לפי תשובה אחרת, וזו הסיבה */
+  skipNote: string | null;
   answer: Answer | null; answerText: string | null; askedText: string | null; files: (SpecFile & { agentUnread: boolean })[];
 }
+/** direct: שאלות ההמשך של הנושא עוברות ישירות ללקוח. working: הסוכן מכין אותן עכשיו */
+export interface Topic { topic: string; direct: boolean; working: boolean }
 export interface ClientRequest {
   id: string; clientName: string; text: string; finalText: string | null;
   status: 'WAITING' | 'ACCEPTED' | 'NEEDS_INFO' | 'INTEGRATED' | 'REJECTED'; note: string | null; questionId: string | null; createdAt: string;
@@ -21,7 +27,7 @@ export interface Spec {
   projectId: string; projectName: string; idea: string; ideaChanged: boolean; guidance: string;
   stage: Stage; run: { kind: 'ANALYZE' | 'UPDATE' } | null; runError: string | null; pendingWork: boolean;
   revision: number; blockers: string[]; shareStatus: boolean;
-  conclusions: string[]; sections: Section[]; questions: Question[]; requests: ClientRequest[];
+  conclusions: string[]; sections: Section[]; questions: Question[]; topics: Topic[]; requests: ClientRequest[];
   clients: Client[]; sharedFiles: SpecFile[];
   analyzedAt: string | null; approvedAt: string | null; approvedByName: string | null; createdByName: string | null; updatedAt: string;
 }
@@ -44,7 +50,7 @@ export const TYPE_NAME: Record<QuestionType, string> = { TEXT: 'טקסט חופ�
 
 export const hasOptions = (t: QuestionType) => t === 'SINGLE' || t === 'MULTI';
 /** שאלות שמוכנות ללקוח ועוד לא נשלחו */
-export const unsentQuestions = (s: Spec) => s.questions.filter(q => q.audience === 'CLIENT' && !q.sent && !q.submitted);
+export const unsentQuestions = (s: Spec) => s.questions.filter(q => q.audience === 'CLIENT' && !q.sent && !q.submitted && q.skipNote === null);
 /** שאלות שנמצאות עכשיו אצל הלקוח */
 export const openAtClient = (s: Spec) => s.questions.filter(q => q.audience === 'CLIENT' && q.sent && !q.submitted);
 /** תשובות של המפתח שעוד לא נשלחו לסוכן */

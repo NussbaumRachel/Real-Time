@@ -10,7 +10,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
  * עריכת שאלות וסעיפים. משמש את המסך, את הסוכן ואת החלת ההצעות, ולכן הכללים נמצאים במקום אחד.
  * הפונקציות לא פותחות טרנזקציה ולא מעלות revision: זה תפקיד הקורא.
  */
-export function createContent({ db, questions, sections }: Store) {
+export function createContent({ db, questions, sections, topicOf, setDirect }: Store) {
   const count = (table: 'spec_questions' | 'spec_sections', specId: string) =>
     db.get(`SELECT COUNT(*) n FROM ${table} WHERE spec_id=? AND deleted_at IS NULL`, [specId])!.n as number;
   const roomForQuestion = (specId: string) => {
@@ -38,13 +38,13 @@ export function createContent({ db, questions, sections }: Store) {
     ids.splice(last < 0 ? ids.length : last + 1, 0, id);
     ids.forEach((x, i) => db.run('UPDATE spec_questions SET position=? WHERE id=? AND position<>?', [i, x, i]));
   };
-  const addQuestion = (specId: string, d: QuestionDraft, from: { edited?: boolean; isNew?: boolean; requestId?: string } = {}) => {
+  const addQuestion = (specId: string, d: QuestionDraft, from: { edited?: boolean; isNew?: boolean; requestId?: string; followUp?: boolean } = {}) => {
     roomForQuestion(specId);
     const id = newId(), at = now();
-    db.run(`INSERT INTO spec_questions(id,spec_id,position,topic,text,hint,audience,required,type,options,allow_other,edited,is_new,request_id,created_at,updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    db.run(`INSERT INTO spec_questions(id,spec_id,position,topic,text,hint,audience,required,type,options,allow_other,edited,is_new,request_id,follow_up,sent_at,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id, specId, -1, d.topic, d.text, d.hint, d.audience, d.required ? 1 : 0, d.type, JSON.stringify(d.options), d.allowOther ? 1 : 0,
-        from.edited ? 1 : 0, from.isNew ? 1 : 0, from.requestId ?? null, at, at]);
+        from.edited ? 1 : 0, from.isNew ? 1 : 0, from.requestId ?? null, from.followUp ? 1 : 0, from.followUp ? at : null, at, at]);
     placeInTopic(specId, id, d.topic);
     return id;
   };
@@ -56,10 +56,21 @@ export function createContent({ db, questions, sections }: Store) {
     if (q.submitted_at && (shapeChanged || cur.audience !== next.audience)) throw new HttpError(409, 'כבר ניתנה תשובה. אפשר להוסיף שאלה חדשה.');
     const keep = q.answer && (!shapeChanged || answerFits(next, JSON.parse(q.answer) as Answer));
     db.run(`UPDATE spec_questions SET topic=?, text=?, hint=?, audience=?, required=?, type=?, options=?, allow_other=?, answer=?, answered_by=?, sent_at=?,
-            edited=1, is_new=0, updated_at=? WHERE id=?`,
+            edited=1, is_new=0, skip_note=NULL, updated_at=? WHERE id=?`,
       [next.topic, next.text, next.hint, next.audience, next.required ? 1 : 0, next.type, JSON.stringify(next.options), next.allowOther ? 1 : 0,
         keep ? q.answer : null, keep ? q.answered_by : null, next.audience === 'DEVELOPER' ? null : q.sent_at, now(), q.id]);
-    if (cur.topic !== next.topic) placeInTopic(q.spec_id, q.id, next.topic);
+    if (cur.topic !== next.topic) {
+      // נושא חדש, למשל אחרי שינוי שם, ממשיך עם ההגדרה של הנושא הקודם ולא חוזר בשקט לברירת המחדל
+      const known = questions(q.spec_id).some(x => x.id !== q.id && x.topic === next.topic);
+      if (!known) setDirect(q.spec_id, next.topic, !!topicOf(q.spec_id, cur.topic).direct);
+      placeInTopic(q.spec_id, q.id, next.topic);
+    }
+    return true;
+  };
+  /** המפתח רוצה לשאול בכל זאת שאלה שהסוכן דילג עליה. היא מחכה לשליחה הבאה. */
+  const unskipQuestion = (q: Row) => {
+    if (q.skip_note === null) return false;
+    db.run('UPDATE spec_questions SET skip_note=NULL, edited=1, updated_at=? WHERE id=?', [now(), q.id]);
     return true;
   };
   const deleteQuestion = (q: Row) => {
@@ -99,7 +110,7 @@ export function createContent({ db, questions, sections }: Store) {
   };
 
   return {
-    question, section, questions, sections, addQuestion, updateQuestion, deleteQuestion, restoreQuestion, moveQuestion,
+    question, section, questions, sections, addQuestion, updateQuestion, unskipQuestion, deleteQuestion, restoreQuestion, moveQuestion,
     addSection, updateSection, deleteSection, restoreSection,
   };
 }

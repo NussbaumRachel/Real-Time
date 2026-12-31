@@ -43,6 +43,9 @@
 
 .ca-progress{height:8px;background:var(--ca-p3);border-radius:99px;overflow:hidden;margin-top:8px}
 .ca-progress i{display:block;height:100%;background:var(--ca-a);transition:width .2s ease-out}
+.ca-wait{height:6px;max-width:220px;margin-inline:auto;background:var(--ca-p3);border-radius:99px;overflow:hidden}
+.ca-wait i{display:block;width:40%;height:100%;border-radius:99px;background:var(--ca-a);animation:ca-wait 1.6s ease-in-out infinite alternate}
+@keyframes ca-wait{to{transform:translateX(-150%)}}
 .ca-q{padding:20px 0;border-top:1px solid var(--ca-b)}.ca-progress+.ca-q{border-top:0}
 .ca-q.ca-sum{padding:14px 0}
 .ca-nav{border-top:1px solid var(--ca-b);padding-top:16px;margin-top:6px}
@@ -72,4 +75,4 @@
 .ca-pill-ok{background:var(--ca-a-c);color:var(--ca-a-d)}
 
 @media(max-width:600px){.ca-page{padding-top:16px}.ca-root .ca-h1{font-size:21px}.ca-card{padding:16px 14px}.ca-tab{padding-inline:10px}}
-@media(prefers-reduced-motion:reduce){.ca-progress i{transition:none}}
+@media(prefers-reduced-motion:reduce){.ca-progress i{transition:none}.ca-wait i{animation:none;width:100%}}

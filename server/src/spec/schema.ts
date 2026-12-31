@@ -8,15 +8,22 @@ CREATE TABLE IF NOT EXISTS project_specs(
   share_status INTEGER NOT NULL DEFAULT 0, run_id TEXT, run_kind TEXT, run_error TEXT, chat_run_id TEXT,
   analyzed_at TEXT, approved_at TEXT, approved_by_id TEXT REFERENCES employees(id),
   created_by_id TEXT NOT NULL REFERENCES employees(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+-- follow_up: שאלת המשך שהסוכן שלח ישירות ללקוח. skip_note: הסוכן דילג על השאלה לפי תשובה אחרת, והלקוח לא רואה אותה.
 -- answered_by: מזהה עובד, או client:<id>. asked_text ו-answer_text קפואים מרגע ההגשה.
 CREATE TABLE IF NOT EXISTS spec_questions(
   id TEXT PRIMARY KEY, spec_id TEXT NOT NULL REFERENCES project_specs(id), position INTEGER NOT NULL, topic TEXT NOT NULL, text TEXT NOT NULL,
   hint TEXT NOT NULL DEFAULT '', audience TEXT NOT NULL, required INTEGER NOT NULL DEFAULT 0, type TEXT NOT NULL DEFAULT 'TEXT',
   options TEXT NOT NULL DEFAULT '[]', allow_other INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0, is_new INTEGER NOT NULL DEFAULT 0,
   request_id TEXT REFERENCES spec_requests(id), sent_at TEXT, answer TEXT, answered_by TEXT, submitted_at TEXT, asked_text TEXT, answer_text TEXT,
-  integrated_at TEXT, deleted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+  integrated_at TEXT, deleted_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  follow_up INTEGER NOT NULL DEFAULT 0, skip_note TEXT);
 CREATE INDEX IF NOT EXISTS idx_spec_questions ON spec_questions(spec_id, position);
 CREATE INDEX IF NOT EXISTS idx_spec_questions_request ON spec_questions(request_id);
+-- נושא (פרק) של שאלות. בלי שורה: ברירת המחדל. direct = שאלות ההמשך של הנושא עוברות ישירות ללקוח, בלי אישור של המפתח.
+-- run_id = הסוכן מכין עכשיו שאלות המשך. runs = כמה פעמים רץ מאז ההגשה האחרונה. asked_hash = התשובות שכבר נקראו.
+CREATE TABLE IF NOT EXISTS spec_topics(
+  spec_id TEXT NOT NULL REFERENCES project_specs(id), topic TEXT NOT NULL, direct INTEGER NOT NULL DEFAULT 1,
+  run_id TEXT, runs INTEGER NOT NULL DEFAULT 0, asked_hash TEXT, PRIMARY KEY(spec_id, topic));
 CREATE TABLE IF NOT EXISTS spec_sections(
   id TEXT PRIMARY KEY, spec_id TEXT NOT NULL REFERENCES project_specs(id), position INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
   revision INTEGER NOT NULL DEFAULT 1, updated_by_agent INTEGER NOT NULL DEFAULT 0, deleted_at TEXT, updated_at TEXT NOT NULL);
