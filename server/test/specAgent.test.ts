@@ -66,7 +66,7 @@ describe('ניתוח', () => {
     expect(s).toMatchObject({ stage: 'REVIEW', run: null, conclusions: analysis().conclusions, sections: analysis().sections, projectName: 'גמ"ח כלים' });
     expect(s.questions[0]).toEqual({
       id: expect.any(String), ...draft('לכמה ימים משאילים א?', { required: true }), isNew: false, requestId: null, sent: false, answered: false, submitted: false,
-      integrated: false, answer: null, answerText: null, askedText: null, files: [],
+      integrated: false, followUp: false, skipNote: null, answer: null, answerText: null, askedText: null, files: [],
     });
     expect(sent).toContainEqual({ room: 'all', event: 'project:spec', payload: { projectId: p.pid } });
     expect(JSON.stringify(db.all('SELECT * FROM audit_log'))).not.toMatch(/השאלת כלים|סוד/);

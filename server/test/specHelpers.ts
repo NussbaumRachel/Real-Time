@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { expect } from 'vitest';
 import { DB, newId } from '../src/db';
 import { AppConfig, createApp } from '../src/app';
-import type { AnalyzeResult, ChatInput, ChatResult, AgentContext, QuestionDraft, SpecAgent, UpdateInput, UpdateResult } from '../src/services/aiSpec';
+import type { AnalyzeResult, ChatInput, ChatResult, AgentContext, InterviewInput, InterviewResult, QuestionDraft, SpecAgent, UpdateInput, UpdateResult } from '../src/services/aiSpec';
 
 export const draft = (text: string, extra: Partial<QuestionDraft> = {}): QuestionDraft => ({
   topic: 'השאלה', text, hint: '', audience: 'CLIENT', required: false, type: 'TEXT', options: [], allowOther: false, ...extra,
@@ -20,9 +20,9 @@ export function manualAgent() {
     const calls: Call<I, R>[] = [];
     return { calls, fn: (input: I) => new Promise<R>((resolve, reject) => { calls.push({ input, resolve, reject }); }) };
   };
-  const a = queue<AgentContext, AnalyzeResult>(), u = queue<UpdateInput, UpdateResult>(), c = queue<ChatInput, ChatResult>();
-  const agent: SpecAgent = { analyze: a.fn, update: u.fn, chat: c.fn };
-  return { agent, analyze: a.calls, update: u.calls, chat: c.calls };
+  const a = queue<AgentContext, AnalyzeResult>(), u = queue<UpdateInput, UpdateResult>(), c = queue<ChatInput, ChatResult>(), n = queue<InterviewInput, InterviewResult>();
+  const agent: SpecAgent = { analyze: a.fn, update: u.fn, chat: c.fn, interview: n.fn };
+  return { agent, analyze: a.calls, update: u.calls, chat: c.calls, interview: n.calls };
 }
 /** מחכה שתנאי יתקיים (עבודה ברקע שעוברת בין ריצות) */
 export async function until(ok: () => boolean) {

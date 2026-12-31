@@ -21,6 +21,10 @@ export interface ClientProject {
   statusText: string | null;
   questions: ClientQuestion[];
   submittedCount: number;
+  /** נושאים שבסיום שלהם הסוכן קורא את התשובות ואולי מוסיף שאלות */
+  liveTopics: string[];
+  /** נושאים שהסוכן מכין להם שאלות ברגע זה */
+  thinking: string[];
   requests: ClientProjectRequest[];
   files: SpecFile[];
 }

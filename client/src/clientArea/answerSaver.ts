@@ -52,7 +52,26 @@ export class AnswerSaver {
     this.on.update();
   }
 
-  /** שאלות שכבר לא מוצגות לא נשמרות יותר */
+  /**
+   * שאלות שירדו מהמסך. מה שהוקלד ועוד לא נשמר נשלח פעם אחרונה: אם הסוכן דילג על השאלה תוך כדי ההקלדה,
+   * השרת מקבל את התשובה ומחזיר אותה. אחרת הוא דוחה, ואין מה לשמור.
+   */
+  release(ids: Set<string>) {
+    for (const [id, e] of this.entries) {
+      if (ids.has(id) || this.releasing.has(e)) continue;
+      if (!dirty(e) || e.rejected) { clearTimeout(e.timer); this.entries.delete(id); continue; }
+      this.releasing.add(e);
+      void this.run(id).then(() => {
+        this.releasing.delete(e);
+        if (this.entries.get(id) === e && (!dirty(e) || e.rejected)) this.entries.delete(id);
+        this.stash();
+        this.on.stale();
+      });
+    }
+    this.stash();
+  }
+  private releasing = new Set<Entry>();
+  /** מוותרים על כל מה שלא ברשימה */
   keep(ids: Set<string>) {
     for (const [id, e] of this.entries) if (!ids.has(id)) { clearTimeout(e.timer); this.entries.delete(id); }
     this.stash();

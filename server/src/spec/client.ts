@@ -38,6 +38,9 @@ export function createClientRouter({ store, files, runs, access, production, lim
   const writeLimiter = limiter(limits.write ?? 120, 60_000, 'יותר מדי פעולות בדקה האחרונה. נסו שוב בעוד רגע.', true);
   const uploadLimiter = limiter(limits.upload ?? 30, 60_000, 'יותר מדי קבצים בדקה האחרונה. נסו שוב בעוד רגע.', true);
 
+  // כל קריאה יכולה להפעיל את הסוכן, ולכן המגבלה נמוכה. מי שעבר אותה פשוט ממשיך לנושא הבא.
+  const interviewLimiter = limiter(20, 10 * 60_000, 'יותר מדי פעולות בדקות האחרונות. נסו שוב בעוד רגע.', true);
+
   const auth = (req: Request, res: Response, next: NextFunction) => {
     const c = access.bySession(req.cookies?.[COOKIE]);
     if (!c) return next(new HttpError(401, 'צריך להיכנס שוב דרך הקישור האישי.'));
@@ -82,10 +85,12 @@ export function createClientRouter({ store, files, runs, access, production, lim
   };
   const projectOut = (c: Row) => {
     const s = store.byId(c.spec_id), sent = sentQuestions(s.id), open = sent.filter(q => !q.submitted_at), of = store.answerFiles(s.id);
+    const topics = [...new Set(open.map(q => q.topic as string))].map(t => store.topicOf(s.id, t));
     return {
       projectName: s.project_name, clientName: c.name,
       statusText: !s.share_status ? null : s.stage === 'APPROVED' ? 'האפיון אושר, מתחילים לבנות.' : open.length ? 'מחכים לתשובות שלכם.' : 'אנחנו עוברים על המידע.',
       questions: open.map(q => questionOut(q, of(q.id))), submittedCount: sent.length - open.length,
+      liveTopics: topics.filter(t => t.direct).map(t => t.topic as string), thinking: topics.filter(t => t.run_id).map(t => t.topic as string),
       requests: store.requests(s.id).map(r => ({
         id: r.id, text: r.text, finalText: ['ACCEPTED', 'NEEDS_INFO', 'INTEGRATED'].includes(r.status) && r.final_text !== r.text ? r.final_text ?? null : null,
         status: REQUEST_STATUS[r.status], createdAt: r.created_at,
@@ -97,10 +102,13 @@ export function createClientRouter({ store, files, runs, access, production, lim
   const openQuestion = (c: Row, id: unknown) => {
     const q = db.get(`SELECT * FROM spec_questions WHERE id=? AND spec_id=? AND audience='CLIENT'`, [String(id), c.spec_id]);
     if (!q) throw new HttpError(404, 'השאלה לא נמצאה.');
-    if (!q.sent_at || q.submitted_at || q.deleted_at) throw new HttpError(409, 'השאלה הזו כבר לא פתוחה לתשובה.');
+    // שאלה שהסוכן דילג עליה בזמן שהלקוח ענה: התשובה שלו גוברת, ולכן היא עדיין מתקבלת
+    const skippedNow = q.skip_note !== null && store.byId(c.spec_id).stage === 'CLIENT';
+    if ((!q.sent_at && !skippedNow) || q.submitted_at || q.deleted_at) throw new HttpError(409, 'השאלה הזו כבר לא פתוחה לתשובה.');
     return q;
   };
   const saved = (c: Row, questionId: string) => {
+    if (db.run('UPDATE spec_questions SET skip_note=NULL, sent_at=? WHERE id=? AND skip_note IS NOT NULL', [now(), questionId])) store.bump(c.spec_id);
     store.touch(c.spec_id);
     store.changed(c.project_id);
     return questionOut(db.get('SELECT * FROM spec_questions WHERE id=?', [questionId])!, store.filesOf(questionId));
@@ -110,6 +118,7 @@ export function createClientRouter({ store, files, runs, access, production, lim
   router.put('/answers/:qid', writeLimiter, (req, res) => {
     const c = me(res), q = openQuestion(c, req.params.qid);
     const a = parseAnswer(draftOfRow(q), req.body);
+    if (!a && q.skip_note !== null) throw new HttpError(409, 'השאלה הזו כבר לא פתוחה לתשובה.');
     db.run('UPDATE spec_questions SET answer=?, answered_by=?, updated_at=? WHERE id=?', [a && JSON.stringify(a), a ? clientActor(c.id) : null, now(), q.id]);
     res.json(saved(c, q.id));
   });
@@ -141,6 +150,13 @@ export function createClientRouter({ store, files, runs, access, production, lim
     if (f.question_id && !sentQuestions(c.spec_id).some(q => q.id === f.question_id)) throw new HttpError(404, 'הקובץ לא נמצא.');
     files.send(f, req, res);
   });
+  /** הלקוח סיים נושא וממשיך. התשובות נשארות פתוחות לתיקון; הסוכן קורא אותן ואולי מוסיף שאלות המשך. */
+  router.post('/topics/continue', interviewLimiter, (req, res) => {
+    const c = me(res);
+    const { topic } = z.object({ topic: z.string('חסר נושא').min(1, 'חסר נושא').max(100, 'הנושא לא תקין') }).parse(req.body ?? {});
+    if (runs.interview(c.spec_id, topic, clientActor(c.id))) store.changed(c.project_id);
+    res.json(projectOut(c));
+  });
   router.post('/submit', writeLimiter, (req, res) => {
     const c = me(res), open = openQuestions(c.spec_id), of = store.answerFiles(c.spec_id);
     if (!open.length) throw new HttpError(409, 'אין שאלות פתוחות להגשה.');
@@ -156,6 +172,8 @@ export function createClientRouter({ store, files, runs, access, production, lim
       // שאלה שנמחקה בזמן שהייתה אצל הלקוח לא תחזור אליו אם ישחזרו אותה, אלא רק בשליחה הבאה
       db.run('UPDATE spec_questions SET sent_at=NULL WHERE spec_id=? AND submitted_at IS NULL', [c.spec_id]);
       db.run(`UPDATE project_specs SET stage='REVIEW' WHERE id=? AND stage='CLIENT'`, [c.spec_id]);
+      // הסבב נגמר: שאלות המשך שעוד בהכנה נזרקות, והעדכון של האפיון יקרא את כל התשובות
+      db.run('UPDATE spec_topics SET run_id=NULL, runs=0, asked_hash=NULL WHERE spec_id=?', [c.spec_id]);
     });
     runs.kick(c.spec_id, actor);
     store.changed(c.project_id);

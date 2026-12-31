@@ -66,7 +66,7 @@ Index every foreign key used in a lookup. Employee references are added to the e
 
 - **Send** (`REVIEW` or `CLIENT`): needs at least one unsent client question and one active client. Marks them sent, stage becomes `CLIENT`, one email with the personal link goes to each active client, however many questions there are. An email failure keeps the questions sent and is shown to the developer.
 - **Back** (`POST back`): `CLIENT` → `REVIEW` takes back every sent question that was not submitted; draft answers and files stay and reappear when sent again. `APPROVED` → `REVIEW` opens the spec again; the approved version is kept. Otherwise `409`. When an edit leaves no open question with the client, the stage returns to `REVIEW` by itself. Going back to the idea is only navigation on the screen.
-- **Client submit**: every sent, unsubmitted question. A missing required answer is `400` with `{missing: [questionId]}` and nothing is submitted. A second submit with nothing open is `409`. Stage becomes `REVIEW` and an update run starts.
+- **Client submit**: every sent, unsubmitted question. A missing required answer is `400` with `{missing: [questionId]}` and nothing is submitted. A second submit with nothing open is `409`. Stage becomes `REVIEW` and an update run starts. Follow-up questions still being prepared are dropped.
 - **Developer submit**: every answered, unsubmitted developer question. Any stage but `IDEA`. In `APPROVED` it is `409`.
 - **Approve** (`REVIEW` only): body has the `revision` that was on screen; another one is `409`. `409` with the first blocker while `blockers` is not empty. Saves an approved version.
 - `blockers` (Hebrew texts, computed): a run in progress; pending work; idea changed since the analysis; a request in `WAITING` or `NEEDS_INFO`; an unsubmitted client question; an unsubmitted required developer question.
@@ -85,6 +85,20 @@ Index every foreign key used in a lookup. Employee references are added to the e
 - The update result in one transaction: a version is saved, listed sections are changed or added, new questions are added as `is_new` and unsent, the submitted answers in the input get `integrated_at`, and every request in the input becomes `INTEGRATED` (with a note) or `NEEDS_INFO` (with one linked question). A request missing from the result makes the result invalid.
 - If a section that the result changes was edited or deleted while it ran, the whole result is dropped and the run repeats with fresh input, up to 2 times, then fails with a clear message.
 - If the stage is `APPROVED` when an update ends (can't normally happen), drop the result.
+
+## Follow-up questions while the client answers
+
+A topic of questions has one setting, `direct` (default true, table `spec_topics`: `spec_id`, `topic`, `direct`, `run_id`, `runs`, `asked_hash`).
+
+- **Direct**: when the client continues from the topic, the agent reads the answers saved so far and may add questions that go to the client at once (`follow_up`), or skip questions that no longer matter. Answers stay open for changes until the client submits.
+- **Not direct**: the agent isn't called when the topic ends. Follow-ups come from the update after submission and wait for the developer, as before. A question about such a topic that the agent raises elsewhere also waits for the developer.
+- After submission every new question waits for the developer, in any topic.
+- The setting can be changed until approval and applies at once, also to a result on its way. A renamed topic keeps its setting.
+- A run starts only in `CLIENT`, when every required question of the topic is answered and the answers changed since they were last read. One run per topic; a newer one replaces it. Limits between submissions: 5 questions per run, 8 per topic, 20 in total, 6 runs per topic; 20 calls per client in 10 minutes.
+- Only a sent question of a direct topic, without an answer or file, not edited by a developer and not tied to a request can be skipped (`skip_note` holds the reason). The client no longer sees it, it doesn't block approval, and the developer sees the reason and can ask it anyway. The agent can bring it back when an answer changes; in a topic that is no longer direct it waits for the developer. An answer or file that arrives for a skipped question while the spec is with the client brings it back by itself, so nothing typed is lost.
+- When the questions leave the client (submission, back, or an edit that ends the stage) a run in progress is dropped.
+- A failure is never shown to the client, who goes on with the existing questions. It is logged without client text.
+- What the agent writes here reaches the client unread. So its input has only the project name, the idea and what this client was already asked and answered: no guidance, sections, conclusions, developer questions or unsent questions. A submitted question goes in with the wording the client saw, without its topic and hint, which may have been edited since. The idea is the only internal text in it, and the agent is told not to quote it.
 
 ## Client requests
 
@@ -107,6 +121,8 @@ Base `/api/projects/:id/spec-agent`. Every change returns `Spec` unless noted. N
 | `PATCH /questions/:qid` | any of those fields | |
 | `DELETE /questions/:qid`, `POST /questions/:qid/restore` | | |
 | `POST /questions/:qid/move` | `{direction: -1 \| 1}` | among questions of the same topic |
+| `POST /questions/:qid/unskip` | | the question waits for the next send |
+| `PUT /topics` | `{topic, direct}` | `404` when no question has this topic |
 | `PUT /questions/:qid/answer` | `Answer` | developer questions only |
 | `POST /answers/submit` | | `409` if nothing is answered |
 | `POST /sections` | `{title, body?}` | `201` |
@@ -138,6 +154,7 @@ interface Spec {
   run: { kind: 'ANALYZE' | 'UPDATE' } | null; runError: string | null; pendingWork: boolean;
   revision: number; blockers: string[]; shareStatus: boolean;
   conclusions: string[]; sections: Section[]; questions: Question[]; requests: ClientRequest[];
+  topics: { topic: string; direct: boolean; working: boolean }[];
   clients: Client[]; sharedFiles: SpecFile[];
   analyzedAt: string | null; approvedAt: string | null; approvedByName: string | null; createdByName: string | null; updatedAt: string;
 }
@@ -146,6 +163,7 @@ interface Question {
   id: string; topic: string; text: string; hint: string; audience: 'CLIENT' | 'DEVELOPER'; required: boolean;
   type: QuestionType; options: string[]; allowOther: boolean; isNew: boolean; requestId: string | null;
   sent: boolean; answered: boolean; submitted: boolean; integrated: boolean;
+  followUp: boolean; skipNote: string | null;
   answer: Answer | null; answerText: string | null; askedText: string | null; files: SpecFile[];
 }
 interface ClientRequest { id: string; clientName: string; text: string; finalText: string | null;
@@ -184,6 +202,7 @@ Base `/api/client`:
 | `POST /answers/:qid/files` | raw | `201 ClientQuestion`; up to 10 per question |
 | `DELETE /files/:fid` | | `ClientQuestion`; own answer files, before submission |
 | `GET /files/:fid` | | files shared by the developer, and answer files of this spec |
+| `POST /topics/continue` | `{topic}` | `ClientProject`; `thinking` has the topic if the agent started |
 | `POST /submit` | `{questions: [{id, stamp}]}` | `ClientProject`. What was on screen; if it is not exactly the open questions with the same content, `409` with `{changed: true}` and nothing is submitted |
 | `POST /requests` | `{text}` | `201 ClientProject`; 1–5,000; up to 50 in `WAITING` |
 
@@ -193,6 +212,8 @@ interface ClientProject {
   statusText: string | null;            // only with shareStatus
   questions: ClientQuestion[];          // sent and unsubmitted, in the developer's order
   submittedCount: number;               // submitted so far
+  liveTopics: string[];                 // direct topics with open questions
+  thinking: string[];                   // topics the agent is preparing questions for now
   requests: { id: string; text: string; finalText: string | null; status: 'RECEIVED' | 'IN_PROGRESS' | 'INTEGRATED' | 'REJECTED'; createdAt: string }[];
   files: SpecFile[];                    // shared by the developer
 }
@@ -236,7 +257,10 @@ export type ProposalOp =
   | { op: 'DELETE_SECTION'; sectionId: string };
 export interface ChatInput extends AgentContext { history: { role: 'DEVELOPER' | 'AGENT'; text: string }[]; message: string; questionId: string | null }
 export interface ChatResult { reply: string; proposal: ProposalOp[] }     // empty: no proposal
-export interface SpecAgent { analyze(c: AgentContext): Promise<AnalyzeResult>; update(i: UpdateInput): Promise<UpdateResult>; chat(i: ChatInput): Promise<ChatResult> }
+export interface InterviewInput { projectName: string; idea: string; topic: string; maxQuestions: number;
+  questions: (Omit<QuestionDraft, 'audience'> & { id: string; answerText: string | null; skipped: boolean; canSkip: boolean })[] }
+export interface InterviewResult { questions: QuestionDraft[]; skip: { id: string; reason: string }[]; resume: string[] }
+export interface SpecAgent { analyze(c: AgentContext): Promise<AnalyzeResult>; update(i: UpdateInput): Promise<UpdateResult>; interview(i: InterviewInput): Promise<InterviewResult>; chat(i: ChatInput): Promise<ChatResult> }
 ```
 
 Also exported and used by both the router and the service: `cleanQuestion(q): QuestionDraft | null`, which trims, enforces the limits above and turns a choice question with fewer than 2 options into `TEXT`.
@@ -265,7 +289,7 @@ Text is always shown as text, never as HTML. Unsaved typing survives live update
 - Bottom bar with the state and the one next action: preview and send, submit my answers to the agent, retry after a run error, or approve. Blockers in words.
 - Chat panel beside the page, a drawer when narrow; proposals as before/after with "להחיל" and "לא עכשיו".
 
-**Client** (`client/client.html`, `client/src/clientArea/`, a separate Vite entry that imports nothing from the internal screens). Sign-in: "שליחת קוד" to the hinted address, then the code. Then as in the prototype: one topic per page, progress, saved automatically with a visible state, files, "אין לי תשובה כרגע", summary before "סיימתי", requests, shared files. Refreshes every 30 seconds and on focus without touching what is being typed. Lost access or session returns to a clear message.
+**Client** (`client/client.html`, `client/src/clientArea/`, a separate Vite entry that imports nothing from the internal screens). Sign-in: "שליחת קוד" to the hinted address, then the code. Then as in the prototype: one topic per page, a short wait for follow-up questions after a direct topic (with "להמשיך בלי לחכות"), progress, saved automatically with a visible state, files, "אין לי תשובה כרגע", summary before "סיימתי", requests, shared files. Refreshes every 30 seconds and on focus without touching what is being typed. Lost access or session returns to a clear message.
 
 Shared pieces, owned by the client area and used by the developer screen:
 

@@ -53,6 +53,7 @@ body:has(.sa-page) .toast{bottom:112px;z-index:30}
 
 /* שאלות */
 .sa-topic{display:flex;align-items:center;gap:8px;margin-top:24px}
+.sa-direct{margin-top:2px}.sa-page .sa-direct .sa-check input{width:20px;height:20px;flex:none;accent-color:var(--a)}
 .sa-q{padding:14px 16px;margin-top:10px}
 .sa-editing{border-color:var(--a);box-shadow:0 0 0 3px var(--a-c)}
 .sa-text{display:block;width:100%;font-size:17px;font-weight:500;line-height:1.5;text-align:start;color:var(--t);white-space:pre-wrap}

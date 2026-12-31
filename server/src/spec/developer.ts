@@ -166,6 +166,23 @@ export function createDeveloperRouter({ store, content, files, runs, access, age
     edit(s, res, 'question_move', () => content.moveQuestion(q, direction), q.id);
     reply(res, s);
   });
+  router.post(`${BASE}/questions/:qid/unskip`, (req, res) => {
+    const s = spec(req, res), q = content.question(s.id, qid(req));
+    edit(s, res, 'question_unskip', () => content.unskipQuestion(q), q.id);
+    reply(res, s);
+  });
+  router.put(`${BASE}/topics`, (req, res) => {
+    const s = spec(req, res);
+    const b = z.object({ topic: questionFields.shape.topic, direct: z.boolean('הבחירה לא תקינה') }).parse(req.body ?? {});
+    store.assertEditable(s);
+    if (!store.questions(s.id).some(q => q.topic === b.topic)) throw new HttpError(404, 'הנושא לא נמצא.');
+    db.tx(() => {
+      store.setDirect(s.id, b.topic, b.direct);
+      store.touch(s.id);
+      audit(me(res).id, 'project_spec', s.id, 'topic_direct', undefined, { topic: b.topic, direct: b.direct });
+    });
+    reply(res, s);
+  });
   router.put(`${BASE}/questions/:qid/answer`, (req, res) => {
     const s = spec(req, res), q = content.question(s.id, qid(req));
     store.assertEditable(s);
@@ -229,7 +246,7 @@ export function createDeveloperRouter({ store, content, files, runs, access, age
     const s = spec(req, res);
     store.assertEditable(s);
     if (s.stage === 'IDEA') throw new HttpError(409, 'קודם צריך ניתוח של הרעיון.');
-    const list = store.questions(s.id).filter(q => q.audience === 'CLIENT' && !q.sent_at && !q.submitted_at);
+    const list = store.questions(s.id).filter(q => q.audience === 'CLIENT' && !q.sent_at && !q.submitted_at && q.skip_note === null);
     if (!list.length) throw new HttpError(409, 'אין שאלות חדשות לשליחה.');
     const clients = db.all('SELECT * FROM spec_clients WHERE spec_id=? AND active=1', [s.id]);
     if (!clients.length) throw new HttpError(409, 'צריך להוסיף קודם מישהו מהלקוח שיקבל את השאלות.');
@@ -253,6 +270,7 @@ export function createDeveloperRouter({ store, content, files, runs, access, age
     db.tx(() => {
       db.run('UPDATE spec_questions SET sent_at=NULL WHERE spec_id=? AND submitted_at IS NULL', [s.id]);
       db.run(`UPDATE project_specs SET stage='REVIEW', approved_at=NULL, approved_by_id=NULL WHERE id=?`, [s.id]);
+      store.dropFollowUps(s.id);
       store.bump(s.id);
       audit(me(res).id, 'project_spec', s.id, 'back', { stage: s.stage });
     });

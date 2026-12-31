@@ -116,6 +116,10 @@ function migrate(db: DB) {
   if (!pcols.has('buffer_pct')) db.run('ALTER TABLE projects ADD COLUMN buffer_pct INTEGER NOT NULL DEFAULT 15');
   if (!pcols.has('target_date')) db.run('ALTER TABLE projects ADD COLUMN target_date TEXT');
   // צ'אט: קובץ מצורף יכול להיות שייך לשיחת צ'אט (chat_id) ולהודעה בה (chat_message_id; ריק עד שההודעה נשלחת)
+  const qcols = new Set(db.all('PRAGMA table_info(spec_questions)').map(c => c.name));
+  if (!qcols.has('follow_up')) db.run('ALTER TABLE spec_questions ADD COLUMN follow_up INTEGER NOT NULL DEFAULT 0');
+  if (!qcols.has('skip_note')) db.run('ALTER TABLE spec_questions ADD COLUMN skip_note TEXT');
+
   const acols = new Set(db.all('PRAGMA table_info(attachments)').map(c => c.name));
   if (!acols.has('chat_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_id TEXT');
   if (!acols.has('chat_message_id')) db.run('ALTER TABLE attachments ADD COLUMN chat_message_id TEXT');

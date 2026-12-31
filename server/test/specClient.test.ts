@@ -153,7 +153,7 @@ describe('בידוד', () => {
     await p.addClient('ראובן הנסתר', 'reuven@example.com');
     const r = await p.project();
     expect(r).toEqual({
-      projectName: 'גמ"ח כלים', clientName: 'יעקב', statusText: null, submittedCount: 0, requests: [], files: [],
+      projectName: 'גמ"ח כלים', clientName: 'יעקב', statusText: null, submittedCount: 0, liveTopics: ['השאלה'], thinking: [], requests: [], files: [],
       questions: [{ id: p.days, stamp: expect.any(String), topic: 'השאלה', text: Q.days, hint: '', required: true, type: 'TEXT', options: [], allowOther: false, answer: null, answered: false, files: [] }],
     });
     expect(JSON.stringify(r)).not.toMatch(/הנחיה סודית|השאלת כלים|מסקנה|תמונות|לא נשלחה|פנימי|ראובן|example\.com/);

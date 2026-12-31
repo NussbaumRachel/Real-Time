@@ -2,7 +2,7 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import { AnswerField } from './AnswerField';
 import { answerText, EMPTY_ANSWER, fitAnswer, hasAnswer } from './answers';
 import { AnswerSaver } from './answerSaver';
-import { ClientApiError, fileUrl, removeFile, submitAnswers, uploadAnswerFile } from './clientApi';
+import { ClientApiError, continueTopic, fileUrl, removeFile, submitAnswers, uploadAnswerFile } from './clientApi';
 import type { Answer, ClientProject, ClientQuestion, SpecFile } from './types';
 import './client.css';
 
@@ -23,6 +23,12 @@ const MAX_MB = 20;
 const MAX_FILES = 10;
 const UPDATED = 'השאלות התעדכנו בזמן שעניתם, ולכן עוד לא שלחנו. התשובות שלכם שמורות. כדאי לעבור שוב ואז ללחוץ "סיימתי".';
 
+/** כל כמה זמן בודקים אם שאלות ההמשך מוכנות, ומתי מפסיקים לחכות להן */
+const POLL_MS = 2500;
+const MAX_WAIT_MS = 75_000;
+/** מחכים לשאלות ההמשך של נושא. ids: השאלות שהיו כשלחצו "המשך". since: performance.now() */
+interface Waiting { topic: string; ids: ReadonlySet<string>; since: number }
+
 interface FilesState { list: SpecFile[] | null; at: number; uploading: string[]; busy: boolean; error: string }
 const NO_FILES: FilesState = { list: null, at: 0, uploading: [], busy: false, error: '' };
 
@@ -36,7 +42,8 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
   const [files, setFiles] = useState<Record<string, FilesState>>({});
   const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState('');
-  const [fresh, setFresh] = useState<string | null>(null); // השאלה החדשה שאליה עברנו אחרי שליחה שנעצרה
+  const [fresh, setFresh] = useState<{ id: string; text: string } | null>(null); // השאלה החדשה שאליה עברנו, ולמה
+  const [waiting, setWaiting] = useState<Waiting | null>(null);
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -67,7 +74,7 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
 
   // נשארים באותו נושא גם אם שאלות נוספו או הוסרו בינתיים
   const found = step.topic === null ? -1 : topics.indexOf(step.topic);
-  const index = summary ? topics.length : found >= 0 ? found : Math.min(step.index, topics.length - 1);
+  const index = summary ? topics.length : found >= 0 ? found : Math.max(0, Math.min(step.index, topics.length - 1));
   const last = index === topics.length;
   const done = list.filter(answered).length;
   const missing = list.filter(q => q.required && !answered(q));
@@ -99,6 +106,16 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
     return () => window.removeEventListener('beforeunload', warn);
   }, [atRisk]);
 
+  // מעבר שלב: הכותרת החדשה מקבלת את הפוקוס, כדי שגם קורא מסך יתחיל משם.
+  // לפני האפקט של עדכון מהשרת: מעבר שמתחיל שם מטופל רק אחרי שהמסך החדש מצויר
+  useEffect(() => {
+    if (!moved.current) return;
+    moved.current = false;
+    const question = fresh ? document.getElementById(`ca-l-${fresh.id}`) : null;
+    (question?.parentElement ?? root.current)?.scrollIntoView({ block: 'start' });
+    (question ?? heading.current)?.focus({ preventScroll: true });
+  });
+
   // עדכון מהשרת: מה נוסף, הוסר או השתנה בזמן שעונים
   const before = useRef(project);
   useEffect(() => {
@@ -106,12 +123,19 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
     before.current = project;
     if (preview || old === project) return;
     const now = new Map(project.questions.map(q => [q.id, q]));
-    saver.keep(new Set(now.keys()));
+    saver.release(new Set(now.keys()));
     saver.retry();
     if (!project.questions.length) setSummary(false);
     const open = old.questions.filter(q => !submitted.has(q.id));
-    const gone = open.filter(q => !now.has(q.id));
     const edited = open.filter(q => { const n = now.get(q.id); return n && q.stamp !== n.stamp && (saver.touched(q.id) || q.answered); });
+    if (edited.length) setChanged(s => new Set([...s, ...edited.map(q => q.id)]));
+    if (waiting && !list.length) setWaiting(null);
+    else if (waiting) {
+      // טעינה שיצאה לפני שהסוכן התחיל עוד לא יודעת שהוא עובד
+      if (loadedAt >= waiting.since && !project.thinking.includes(waiting.topic)) proceed(waiting);
+      return;
+    }
+    const gone = open.filter(q => !now.has(q.id));
     const added = project.questions.filter(q => !old.questions.some(o => o.id === q.id));
     const sent = review.current;
     const updated = !!sent && (project.questions.length !== sent.size || project.questions.some(q => sent.get(q.id) !== q.stamp));
@@ -122,7 +146,7 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
       if (next) {
         moved.current = true;
         setNotice('');
-        setFresh(next.id);
+        setFresh({ id: next.id, text: UPDATED });
         setSummary(false);
         setStep({ topic: next.topic, index: 0 });
       } else setNotice(UPDATED);
@@ -130,17 +154,7 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
     else if (gone.length) setNotice(gone.length === 1 ? 'שאלה אחת הוסרה בינתיים, ואין צורך לענות עליה.' : 'כמה שאלות הוסרו בינתיים, ואין צורך לענות עליהן.');
     else if (added.length && open.length) setNotice(added.length === 1 ? 'נוספה שאלה חדשה.' : 'נוספו שאלות חדשות.');
     else if (edited.length) setNotice(edited.length === 1 ? 'שאלה אחת שעניתם עליה עודכנה. כדאי לבדוק שהתשובה עדיין מתאימה.' : 'כמה שאלות שעניתם עליהן עודכנו. כדאי לבדוק שהתשובות עדיין מתאימות.');
-    if (edited.length) setChanged(s => new Set([...s, ...edited.map(q => q.id)]));
-  }, [project, preview, saver, submitted, loadedAt]);
-
-  // מעבר שלב: הכותרת החדשה מקבלת את הפוקוס, כדי שגם קורא מסך יתחיל משם
-  useEffect(() => {
-    if (!moved.current) return;
-    moved.current = false;
-    const question = fresh ? document.getElementById(`ca-l-${fresh}`) : null;
-    (question?.parentElement ?? root.current)?.scrollIntoView({ block: 'start' });
-    (question ?? heading.current)?.focus({ preventScroll: true });
-  });
+  }, [project, preview, saver, submitted, loadedAt, waiting]);
 
   const go = (to: number) => {
     moved.current = true;
@@ -150,8 +164,55 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
     setSubmitError('');
     if (!preview) void saver.flush();
     setSummary(to >= topics.length);
-    setStep({ topic: topics[to] ?? null, index: Math.min(to, topics.length - 1) });
+    setStep({ topic: topics[to] ?? null, index: Math.max(0, Math.min(to, topics.length - 1)) });
   };
+
+  /** ממשיכים מהנושא שהסתיים: לשאלת ההמשך הראשונה, ואם אין אז לנושא הבא */
+  const proceed = (w: Waiting) => {
+    setWaiting(null);
+    if (!topics.length) return;
+    const added = list.filter(q => !w.ids.has(q.id));
+    const at = topics.indexOf(w.topic);
+    // רק שאלות בנושא הזה או בהבא אחריו: נושא רחוק יותר יגיע בתורו
+    const first = added.find(q => topics.indexOf(q.topic) <= at + 1);
+    go(first ? topics.indexOf(first.topic) : at < 0 ? Math.min(step.index, topics.length - 1) : at + 1);
+    if (first) setFresh({ id: first.id, text: added.length === 1 ? 'לפי מה שעניתם, יש לנו עוד שאלה אחת:' : 'לפי מה שעניתם, יש לנו עוד כמה שאלות:' });
+  };
+  const advance = async () => {
+    const topic = topics[index];
+    if (preview || !project.liveTopics.includes(topic) || !list.some(q => q.topic === topic && answered(q))) return go(index + 1);
+    if (busy || uploading) return go(index + 1);
+    const ids = new Set(list.map(q => q.id));
+    setBusy(true);
+    try {
+      // הסוכן קורא את מה שנשמר בשרת. בלי שמירה, או כשהבקשה נכשלת, פשוט ממשיכים.
+      const working = (await saver.flush()) && (await continueTopic(topic)).thinking.includes(topic);
+      if (!working) return go(index + 1);
+      moved.current = true;
+      setNotice('');
+      setFresh(null);
+      setStep({ topic, index });
+      setWaiting({ topic, ids, since: performance.now() });
+    } catch (e) {
+      go(index + 1);
+      if ([401, 403, 404].includes((e as ClientApiError).status)) onChange();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const latestProceed = useRef(proceed);
+  latestProceed.current = proceed;
+  const thinking = !preview && (!!waiting || project.thinking.length > 0);
+  useEffect(() => {
+    if (!thinking) return;
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') latest.current.onChange(); }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [thinking]);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => latestProceed.current(waiting), MAX_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
 
   const edit = (q: ClientQuestion, a: Answer) => {
     if (preview || busy) return;
@@ -247,6 +308,17 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
     );
   }
 
+  if (waiting) return (
+    <div className="ca-root" ref={root}>
+      <div className="ca-card ca-center">
+        <h2 className="ca-big" ref={heading} tabIndex={-1}>רגע, קוראים את התשובות</h2>
+        <p className="ca-muted ca-gap-s" role="status">מכינים את השאלות הבאות לפי מה שעניתם. בדרך כלל זה לוקח פחות מדקה.</p>
+        <div className="ca-wait ca-gap-l" aria-hidden="true"><i /></div>
+        <button type="button" className="ca-btn ca-ghost ca-gap-l" onClick={() => { proceed(waiting); onChange(); }}>להמשיך בלי לחכות</button>
+      </div>
+    </div>
+  );
+
   const save = saver.state;
   return (
     <div className="ca-root" ref={root}>
@@ -259,7 +331,7 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
         <div className="ca-progress" aria-hidden="true"><i style={{ width: `${(done / list.length) * 100}%` }} /></div>
 
         {!last && list.filter(q => q.topic === topics[index]).map(q => (
-          <Question key={q.id} question={q} answer={answerOf(q)} files={filesOf(q)} fileState={files[q.id] ?? NO_FILES} changed={changed.has(q.id)} fresh={fresh === q.id}
+          <Question key={q.id} question={q} answer={answerOf(q)} files={filesOf(q)} fileState={files[q.id] ?? NO_FILES} changed={changed.has(q.id)} fresh={fresh?.id === q.id ? fresh.text : ''}
             disabled={preview || busy} preview={preview}
             onEdit={a => edit(q, a)} onFiles={f => addFiles(q, f)}
             onRemove={id => { patchFiles(q.id, () => ({ error: '' })); queueFile(q.id, null, () => removeFile(id)); }}
@@ -297,7 +369,7 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
           <span className="ca-end" />
           {last
             ? <button type="button" className="ca-btn" disabled={preview || busy} onClick={finish}>{busy ? 'שולח…' : 'סיימתי'}</button>
-            : <button type="button" className="ca-btn" onClick={() => go(index + 1)}>המשך</button>}
+            : <button type="button" className="ca-btn" disabled={busy} onClick={advance}>{busy ? 'רגע…' : 'המשך'}</button>}
         </div>
       </div>
       {!last && <p className="ca-small ca-muted ca-center ca-gap-m">התשובות נשמרות לבד. אפשר לצאת ולהמשיך אחר כך.</p>}
@@ -307,14 +379,14 @@ export function ClientQuestions({ project, preview, onChange, loadedAt = 0, onRe
 export default ClientQuestions;
 
 function Question({ question: q, answer, files, fileState, changed, fresh, disabled, preview, onEdit, onFiles, onRemove, onFocus }: {
-  question: ClientQuestion; answer: Answer; files: SpecFile[]; fileState: FilesState; changed: boolean; fresh: boolean; disabled: boolean; preview: boolean;
+  question: ClientQuestion; answer: Answer; files: SpecFile[]; fileState: FilesState; changed: boolean; fresh: string; disabled: boolean; preview: boolean;
   onEdit: (a: Answer) => void; onFiles: (files: File[]) => void; onRemove: (id: string) => void; onFocus: (on: boolean) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const label = `ca-l-${q.id}`;
   return (
     <div className="ca-q" onFocus={() => onFocus(true)} onBlur={() => onFocus(false)}>
-      {fresh && <p className="ca-info ca-fresh" id={`${label}-new`}>{UPDATED}</p>}
+      {fresh && <p className="ca-info ca-fresh" id={`${label}-new`}>{fresh}</p>}
       <div className="ca-big ca-wrap" id={label} tabIndex={-1} aria-describedby={fresh ? `${label}-new` : undefined}>{q.text}{!q.required && <> <span className="ca-small ca-muted ca-plain">(לא חובה)</span></>}</div>
       {q.hint && <p className="ca-muted ca-wrap">{q.hint}</p>}
       {changed && <p className="ca-info">השאלה עודכנה בינתיים. כדאי לבדוק שהתשובה עדיין מתאימה.</p>}

@@ -47,6 +47,12 @@ export function createStore(db: DB, io: () => IOServer | undefined, audit: Audit
   const filesOf = (questionId: string) => db.all('SELECT * FROM spec_files WHERE question_id=? ORDER BY created_at, rowid', [questionId]);
   const sharedFiles = (specId: string) => db.all('SELECT * FROM spec_files WHERE spec_id=? AND employee_id IS NOT NULL ORDER BY created_at, rowid', [specId]);
 
+  /** ההגדרה והמצב של נושא. נושא בלי שורה מקבל את ברירת המחדל. */
+  const topicOf = (specId: string, topic: string): Row =>
+    db.get('SELECT * FROM spec_topics WHERE spec_id=? AND topic=?', [specId, topic]) ?? { spec_id: specId, topic, direct: 1, run_id: null, runs: 0, asked_hash: null };
+  const setDirect = (specId: string, topic: string, direct: boolean) =>
+    db.run('INSERT INTO spec_topics(spec_id,topic,direct) VALUES(?,?,?) ON CONFLICT(spec_id,topic) DO UPDATE SET direct=excluded.direct', [specId, topic, direct ? 1 : 0]);
+
   /** עבודה שהסוכן עוד לא שילב: תשובות שהוגשו ובקשות שאושרו */
   const pending = (specId: string) => ({
     answers: questions(specId).filter(q => q.submitted_at && !q.integrated_at),
@@ -55,7 +61,7 @@ export function createStore(db: DB, io: () => IOServer | undefined, audit: Audit
   const hasPending = (specId: string) => { const p = pending(specId); return p.answers.length + p.requests.length > 0; };
 
   const blockers = (s: Row): string[] => {
-    const qs = questions(s.id), rs = requests(s.id), open = qs.filter(q => !q.submitted_at);
+    const qs = questions(s.id), rs = requests(s.id), open = qs.filter(q => !q.submitted_at && q.skip_note === null);
     return [
       s.run_id && 'הסוכן עדיין עובד.',
       hasPending(s.id) && 'יש תשובות או בקשות שעוד לא שולבו באפיון.',
@@ -80,10 +86,14 @@ export function createStore(db: DB, io: () => IOServer | undefined, audit: Audit
         const answer = visible ? answerOf(q) : null;
         return {
           id: q.id, ...draftOfRow(q), isNew: !!q.is_new, requestId: q.request_id ?? null, sent: !!q.sent_at, answered: isAnswered(q, files(q.id)),
-          submitted, integrated: !!q.integrated_at, answer,
+          submitted, integrated: !!q.integrated_at, followUp: !!q.follow_up, skipNote: q.skip_note ?? null, answer,
           answerText: submitted ? q.answer_text ?? null : answerText(draftOfRow(q), answer, false), askedText: q.asked_text ?? null,
           files: submitted ? files(q.id).map(f => ({ ...fileOut(f), agentUnread: !!f.agent_unread })) : [],
         };
+      }),
+      topics: [...new Set(qs.map(q => q.topic as string))].map(topic => {
+        const t = topicOf(s.id, topic);
+        return { topic, direct: !!t.direct, working: s.stage === 'CLIENT' && !!t.run_id };
       }),
       requests: requests(s.id).map(r => ({
         id: r.id, clientName: r.client_name, text: r.text, finalText: r.final_text ?? null, status: r.status, note: r.note ?? null,
@@ -119,7 +129,10 @@ export function createStore(db: DB, io: () => IOServer | undefined, audit: Audit
     db.run(`UPDATE project_specs SET stage='REVIEW' WHERE id=? AND stage='CLIENT' AND NOT EXISTS(SELECT 1 FROM spec_questions
             WHERE spec_id=project_specs.id AND audience='CLIENT' AND sent_at IS NOT NULL AND submitted_at IS NULL AND deleted_at IS NULL)`, [specId]);
     db.run(`UPDATE spec_questions SET sent_at=NULL WHERE spec_id=? AND submitted_at IS NULL AND (SELECT stage FROM project_specs WHERE id=?)<>'CLIENT'`, [specId, specId]);
+    if (byId(specId).stage !== 'CLIENT') dropFollowUps(specId);
   };
+  /** השאלות כבר לא אצל הלקוח: שאלות המשך שבהכנה נזרקות, והתשובות ייקראו שוב אחרי השליחה הבאה */
+  const dropFollowUps = (specId: string) => db.run('UPDATE spec_topics SET run_id=NULL, asked_hash=NULL WHERE spec_id=?', [specId]);
   const changed = (projectId: string) => io()?.to('all').emit('project:spec', { projectId });
   const notice = (s: Row, message: string) => io()?.to(`user:${s.created_by_id}`).emit('spec:notice', { projectId: s.project_id, message });
 
@@ -146,8 +159,8 @@ export function createStore(db: DB, io: () => IOServer | undefined, audit: Audit
   };
 
   return {
-    db, audit, byProject, byId, questions, sections, requests, answerFiles, filesOf, sharedFiles, pending, hasPending, blockers, specOut, agentContext,
-    touch, bump, settleStage, changed, notice, saveVersion, submit, assertEditable,
+    db, audit, byProject, byId, questions, sections, requests, answerFiles, filesOf, sharedFiles, topicOf, setDirect, pending, hasPending, blockers, specOut, agentContext,
+    touch, bump, settleStage, dropFollowUps, changed, notice, saveVersion, submit, assertEditable,
   };
 }
 export type Store = ReturnType<typeof createStore>;

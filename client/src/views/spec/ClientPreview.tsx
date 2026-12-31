@@ -11,7 +11,7 @@ export default function ClientPreview() {
   const { spec, setPreview, isBusy } = useSpecPage();
   const { send } = useStageActions();
   const project: ClientProject = {
-    projectName: spec.projectName, clientName: spec.clients.find(c => c.active)?.name ?? '', statusText: null, submittedCount: 0, requests: [], files: [],
+    projectName: spec.projectName, clientName: spec.clients.find(c => c.active)?.name ?? '', statusText: null, submittedCount: 0, liveTopics: [], thinking: [], requests: [], files: [],
     questions: unsentQuestions(spec).map(q => ({
       id: q.id, stamp: '', topic: q.topic, text: q.text, hint: q.hint, required: q.required, type: q.type, options: q.options, allowOther: q.allowOther, answer: null, answered: false, files: [],
     })),

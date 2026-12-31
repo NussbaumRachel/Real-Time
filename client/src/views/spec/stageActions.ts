@@ -13,9 +13,12 @@ export function useStageActions() {
   const send = () => {
     if (!spec.clients.some(c => c.active)) return leadToClient();
     const names = spec.clients.filter(c => c.active).map(c => c.name).join(', ');
+    const sending = new Set(unsentQuestions(spec).map(q => q.topic));
+    const direct = spec.topics.filter(t => t.direct && sending.has(t.topic)).map(t => `"${t.topic}"`);
     confirm({
       title: 'לשלוח ללקוח?',
       text: `${count(unsentQuestions(spec).length, 'שאלה אחת תישלח', 'שאלות יישלחו')} אל ${names}, במייל אחד עם קישור אישי. ההנחיות, האפיון והשאלות שלך לא מוצגים ללקוח.`
+        + (direct.length ? ` ${direct.length === 1 ? 'בנושא' : 'בנושאים'} ${direct.join(', ')} הסוכן יוכל לשאול שאלות המשך ישירות.` : '')
         + (mailEnabled ? '' : ' שירות המייל עוד לא הוגדר, ולכן המייל יישמר בלשונית "הלקוח" ולא יישלח.') + openForms(),
       ok: 'שליחה',
       run: () => act('stage', async () => {
